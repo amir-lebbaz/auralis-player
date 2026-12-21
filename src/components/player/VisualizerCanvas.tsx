@@ -1,0 +1,115 @@
+import React, { useEffect, useRef } from 'react';
+import { audioEngine } from '../../audio/AudioEngine';
+import { useApp } from '../../state/AppContext';
+
+interface VisualizerCanvasProps {
+  variant?: 'mini' | 'full';
+  className?: string;
+}
+
+/**
+ * Lightweight 60fps HTML5 Canvas frequency visualizer driven by AnalyserNode.
+ * Dynamically tinted with the active track's extracted accent color.
+ */
+export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
+  variant = 'full',
+  className = '',
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { player, currentTrack } = useApp();
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const accentHex = currentTrack?.accentColor || '#00E5FF';
+    let rafId = 0;
+    let idlePhase = 0;
+
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(canvas);
+
+    const draw = () => {
+      const rect = canvas.getBoundingClientRect();
+      const width = rect.width;
+      const height = rect.height;
+      if (width > 0 && height > 0) {
+        ctx.clearRect(0, 0, width, height);
+
+        const analyser = audioEngine.getAnalyserNode();
+        const barCount = variant === 'mini' ? 18 : 44;
+        const gap = variant === 'mini' ? 2 : 3;
+        const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
+
+        let freqData: Uint8Array<ArrayBuffer> | null = null;
+        if (analyser && player.isPlaying) {
+          freqData = new Uint8Array(analyser.frequencyBinCount) as Uint8Array<ArrayBuffer>;
+          analyser.getByteFrequencyData(freqData);
+        }
+
+        const grad = ctx.createLinearGradient(0, height, 0, 0);
+        grad.addColorStop(0, `${accentHex}55`);
+        grad.addColorStop(0.55, `${accentHex}cc`);
+        grad.addColorStop(1, '#ffffff');
+        ctx.fillStyle = grad;
+
+        idlePhase += 0.035;
+
+        for (let i = 0; i < barCount; i++) {
+          let norm = 0.08;
+          if (freqData) {
+            // Focus on musical low-to-high spectrum (skip ultra-high dead bins)
+            const binIdx = Math.min(
+              freqData.length - 1,
+              Math.floor((i / barCount) * (freqData.length * 0.72))
+            );
+            norm = Math.max(0.06, freqData[binIdx] / 255);
+          } else {
+            // Calm subtle OLED breathing bar when paused
+            norm = 0.08 + 0.05 * Math.sin(idlePhase + i * 0.45);
+          }
+
+          const barHeight = Math.max(3, norm * height * (variant === 'mini' ? 0.9 : 0.92));
+          const x = i * (barWidth + gap);
+          const y = variant === 'mini' ? height - barHeight : (height - barHeight) / 2;
+          const radius = Math.min(barWidth / 2, 4);
+
+          ctx.beginPath();
+          ctx.roundRect(x, y, barWidth, barHeight, radius);
+          ctx.fill();
+        }
+      }
+
+      if (player.isPlaying) {
+        rafId = requestAnimationFrame(draw);
+      }
+    };
+
+    draw();
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [player.isPlaying, currentTrack?.accentColor, variant]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className={`block w-full h-full ${className}`}
+      aria-label="Audio frequency visualizer"
+    />
+  );
+};

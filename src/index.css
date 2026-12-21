@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+:root {
+  --bg-oled: #050507;
+  --bg-obsidian: #0E0E12;
+  --bg-elevated: #15151B;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #F5F5F7;
+  --text-secondary: #8E8E98;
+  --text-muted: #5C5C66;
+
+  /* Dynamic accent extracted from active track's cover art (default: OLED Aqua Blue) */
+  --accent: #00E5FF;
+  --accent-rgb: 0, 229, 255;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-oled);
+    color: var(--text-primary);
+    font-family:
+      -apple-system, BlinkMacSystemFont, "Segoe UI", "SF Pro Display", "SF Arabic",
+      "Noto Sans Arabic", "Tajawal", Roboto, "Helvetica Neue", Arial, sans-serif;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+}
+
+.bidi-text {
+  unicode-bidi: plaintext;
+}
+
+/* Custom sleek OLED range slider */
+input[type="range"].oled-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].oled-slider:focus {
+  outline: none;
+}
+
+input[type="range"].oled-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+input[type="range"].oled-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.75);
+  transition: transform 140ms ease;
+}
+
+input[type="range"].oled-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.2);
+}
+
+input[type="range"].oled-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+input[type="range"].oled-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: none;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.75);
+}
+
+/* Thin dark scrollbars */
+.oled-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.oled-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.oled-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+.oled-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
