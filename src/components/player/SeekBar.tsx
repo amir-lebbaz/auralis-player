@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { useApp } from '../../state/AppContext';
+import { useApp, usePlaybackTime } from '../../state/AppContext';
 import { formatTime } from '../../utils/format';
 
 interface SeekBarProps {
@@ -9,12 +9,13 @@ interface SeekBarProps {
 
 export const SeekBar: React.FC<SeekBarProps> = ({ compact = false, showTimes = true }) => {
   const { player, seek } = useApp();
+  const currentTime = usePlaybackTime();
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [previewRatio, setPreviewRatio] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   const duration = player.duration > 0 ? player.duration : 0;
-  const progress = duration > 0 ? Math.min(100, (player.currentTime / duration) * 100) : 0;
+  const progress = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   const { pointA, pointB, enabled } = player.abLoop;
   const aPct = duration > 0 && pointA !== null ? Math.min(100, (pointA / duration) * 100) : null;
@@ -90,11 +91,11 @@ export const SeekBar: React.FC<SeekBarProps> = ({ compact = false, showTimes = t
         aria-label="Seek position"
         aria-valuemin={0}
         aria-valuemax={Math.round(duration)}
-        aria-valuenow={Math.round(player.currentTime)}
+        aria-valuenow={Math.round(currentTime)}
         tabIndex={0}
         onKeyDown={(e) => {
-          if (e.key === 'ArrowRight') seek(player.currentTime + 5);
-          if (e.key === 'ArrowLeft') seek(player.currentTime - 5);
+          if (e.key === 'ArrowRight') seek(currentTime + 5);
+          if (e.key === 'ArrowLeft') seek(currentTime - 5);
         }}
         className={`relative flex items-center cursor-pointer group ${compact ? 'h-4' : 'h-7'}`}
         style={{ touchAction: 'none' }}
@@ -160,7 +161,7 @@ export const SeekBar: React.FC<SeekBarProps> = ({ compact = false, showTimes = t
 
       {showTimes && (
         <div className="flex items-center justify-between text-[11px] font-medium tabular-nums text-[var(--text-secondary)] mt-1">
-          <span>{formatTime(player.currentTime)}</span>
+          <span>{formatTime(currentTime)}</span>
           <span>{formatTime(duration)}</span>
         </div>
       )}

@@ -4,6 +4,7 @@ import type { ABLoopState, PlayerSnapshot } from '../types/player';
 import type { RepeatMode } from '../types/library';
 
 type SnapshotListener = (snapshot: PlayerSnapshot) => void;
+type TimeListener = (currentTime: number) => void;
 type TrackEndedListener = () => void;
 type TrackErrorListener = (trackId: string, reason: string) => void;
 type GraphReadyListener = (ctx: AudioContext, bus: DSPInsertBus, ambientDest: GainNode) => void;
@@ -45,8 +46,12 @@ export class AudioEngine {
   private masterLimiter: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
+  private analyserRefCount = 0;
+  private processingActive = false;
   private rafId: number | null = null;
   private lastEmitTime = 0;
+  private currentTimeValue = 0;
+  private visibilityListener: (() => void) | null = null;
 
   private crossfadeSec = 0;
   private adaptiveCompLinear = 1.0;
@@ -54,6 +59,7 @@ export class AudioEngine {
   private pauseFadeToken = 0;
 
   private listeners = new Set<SnapshotListener>();
+  private timeListeners = new Set<TimeListener>();
   private onEndedListeners = new Set<TrackEndedListener>();
   private onTrackErrorListeners = new Set<TrackErrorListener>();
   private onGraphReadyListeners = new Set<GraphReadyListener>();
@@ -77,6 +83,18 @@ export class AudioEngine {
     this.deckA = this.createDeck('A', 'activeAudioA');
     this.deckB = this.createDeck('B', 'activeAudioB');
     this.activeDeck = this.deckA;
+
+    if (typeof document !== 'undefined') {
+      this.visibilityListener = () => {
+        if (document.visibilityState === 'hidden') {
+          this.stopFrameLoop();
+        } else if (!this.activeDeck.el.paused) {
+          this.emitTime(this.activeDeck.el.currentTime);
+          this.startFrameLoop();
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityListener);
+    }
   }
 
   private createDeck(id: 'A' | 'B', urlScope: string): AudioDeck {
@@ -119,7 +137,12 @@ export class AudioEngine {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
-    const ctx = new AudioCtx();
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioCtx({ latencyHint: 'playback' });
+    } catch {
+      ctx = new AudioCtx();
+    }
     const musicBus = ctx.createGain();
     const bus = new DSPInsertBus(ctx);
     const limiter = ctx.createDynamicsCompressor();
@@ -150,12 +173,24 @@ export class AudioEngine {
       deck.fadeGain = fadeGain;
     }
 
-    // Shared signal chain
-    musicBus.connect(bus.input);
+    // Internal wet chain stays pre-wired between DSPInsertBus -> limiter -> masterGain
     bus.output.connect(limiter);
     limiter.connect(gain);
-    gain.connect(analyser);
-    analyser.connect(ctx.destination);
+
+    // Master output always goes straight to destination (analyser is a lazy PARALLEL tap!)
+    gain.connect(ctx.destination);
+
+    // Default DRY path bypasses DSPInsertBus and masterLimiter for minimal mobile CPU/buffer pressure
+    if (this.processingActive) {
+      musicBus.connect(bus.input);
+    } else {
+      musicBus.connect(gain);
+    }
+
+    // Attach parallel analyser tap only if a visible VisualizerCanvas already acquired it
+    if (this.analyserRefCount > 0) {
+      gain.connect(analyser);
+    }
 
     this.context = ctx;
     this.musicBus = musicBus;
@@ -199,8 +234,16 @@ export class AudioEngine {
 
     deck.el.addEventListener('timeupdate', () => {
       if (deck !== this.activeDeck) return;
-      this.checkABLoop();
-      this.patchState({ currentTime: deck.el.currentTime });
+      if (this.state.abLoop.enabled) {
+        this.checkABLoop();
+      }
+      // When visible and playing, rAF drives the single throttled ~250ms emitter.
+      // When hidden or paused, native timeupdate drives background updates cleanly.
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.emitTime(deck.el.currentTime);
+      } else if (deck.el.paused || this.rafId === null) {
+        this.emitTime(deck.el.currentTime);
+      }
     });
 
     deck.el.addEventListener('play', () => {
@@ -259,15 +302,18 @@ export class AudioEngine {
 
   private startFrameLoop(): void {
     if (this.rafId !== null) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     const tick = (now: number) => {
-      if (this.activeDeck.el.paused) {
+      if (this.activeDeck.el.paused || (typeof document !== 'undefined' && document.hidden)) {
         this.rafId = null;
         return;
       }
-      this.checkABLoop();
+      if (this.state.abLoop.enabled) {
+        this.checkABLoop();
+      }
       if (now - this.lastEmitTime >= 250) {
         this.lastEmitTime = now;
-        this.patchState({ currentTime: this.activeDeck.el.currentTime });
+        this.emitTime(this.activeDeck.el.currentTime);
       }
       this.rafId = requestAnimationFrame(tick);
     };
@@ -281,7 +327,67 @@ export class AudioEngine {
     }
   }
 
+  private emitTime(time: number): void {
+    const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
+    this.currentTimeValue = safeTime;
+    this.state = { ...this.state, currentTime: safeTime };
+    for (const listener of this.timeListeners) {
+      listener(safeTime);
+    }
+  }
+
+  getCurrentTime = (): number => {
+    return this.currentTimeValue;
+  };
+
+  subscribeTime = (listener: TimeListener): (() => void) => {
+    this.timeListeners.add(listener);
+    return () => {
+      this.timeListeners.delete(listener);
+    };
+  };
+
+  /**
+   * Toggle between pure DRY path (musicBus -> masterGain -> destination) and
+   * WET processing path (musicBus -> DSPInsertBus -> masterLimiter -> masterGain).
+   * Always connects the target destination BEFORE targeted disconnect(oldNode)
+   * so audio never drops or clicks.
+   */
+  setProcessingActive(active: boolean): void {
+    if (this.processingActive === active) return;
+    this.processingActive = active;
+
+    if (!this.musicBus || !this.dspBus || !this.masterGain) return;
+    if (active) {
+      try { this.musicBus.connect(this.dspBus.input); } catch { /* already connected */ }
+      try { this.musicBus.disconnect(this.masterGain); } catch { /* not connected */ }
+    } else {
+      try { this.musicBus.connect(this.masterGain); } catch { /* already connected */ }
+      try { this.musicBus.disconnect(this.dspBus.input); } catch { /* not connected */ }
+    }
+  }
+
+  /** Ref-counted parallel AnalyserNode tap (masterGain -> analyser, never in series). */
+  acquireAnalyser(): AnalyserNode | null {
+    this.analyserRefCount++;
+    if (this.analyserRefCount === 1 && this.masterGain && this.analyser) {
+      try { this.masterGain.connect(this.analyser); } catch { /* already connected */ }
+    }
+    return this.analyser;
+  }
+
+  releaseAnalyser(): void {
+    if (this.analyserRefCount <= 0) return;
+    this.analyserRefCount--;
+    if (this.analyserRefCount === 0 && this.masterGain && this.analyser) {
+      try { this.masterGain.disconnect(this.analyser); } catch { /* not connected */ }
+    }
+  }
+
   private patchState(partial: Partial<PlayerSnapshot>): void {
+    if (partial.currentTime !== undefined) {
+      this.currentTimeValue = partial.currentTime;
+    }
     this.state = { ...this.state, ...partial };
     for (const listener of this.listeners) {
       listener(this.state);
@@ -609,6 +715,7 @@ export class AudioEngine {
       abLoop: { pointA: null, pointB: null, enabled: false },
       error: null,
     });
+    this.emitTime(0);
   }
 
   async play(): Promise<void> {
@@ -669,7 +776,7 @@ export class AudioEngine {
     const duration = this.state.duration || this.activeDeck.el.duration || 0;
     const clamped = Math.max(0, Math.min(seconds, duration > 0 ? duration : seconds));
     this.activeDeck.el.currentTime = clamped;
-    this.patchState({ currentTime: clamped });
+    this.emitTime(clamped);
   }
 
   setVolume(volume: number): void {
@@ -757,6 +864,10 @@ export class AudioEngine {
   }
 
   dispose(): void {
+    if (this.visibilityListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityListener);
+      this.visibilityListener = null;
+    }
     this.clearTrack();
     this.dspBus?.dispose();
     for (const deck of [this.deckA, this.deckB]) {
@@ -774,6 +885,7 @@ export class AudioEngine {
       this.context = null;
     }
     this.listeners.clear();
+    this.timeListeners.clear();
     this.onEndedListeners.clear();
     this.onTrackErrorListeners.clear();
     this.onGraphReadyListeners.clear();

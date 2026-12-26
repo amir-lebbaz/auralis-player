@@ -25,7 +25,7 @@ export const MiniPlayer: React.FC = () => {
   const hasTrack = Boolean(currentTrack);
 
   return (
-    <div className="relative bg-[#0E0E12]/95 backdrop-blur-xl border-t border-white/8 select-none shrink-0 z-30">
+    <div className="relative bg-[var(--bg-obsidian)]/98 border-t border-[var(--border-subtle)] select-none shrink-0 z-30">
       {/* Subtle thin progress bar along top edge on mobile */}
       <div className="lg:hidden px-0 -mt-[5px]">
         <SeekBar compact showTimes={false} />

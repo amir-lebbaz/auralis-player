@@ -142,18 +142,25 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync & persist DSP settings
+  // Sync & persist DSP settings + toggle true DRY/WET bypass in AudioEngine
   useEffect(() => {
     studioDSPController.applySettings(dsp);
     audioEngine.setPlaybackRate(dsp.masterBypass ? 1.0 : dsp.playbackRate);
     audioEngine.setPreservesPitch(dsp.masterBypass ? true : dsp.preservePitch);
     audioEngine.setCrossfadeDuration(dsp.crossfadeSec);
+
+    const ambientActive =
+      !ambient.muted && ambient.masterVolume > 0.01 && ambientEngine.hasActiveLayers(ambient);
+    const needsProcessing =
+      studioDSPController.isAnyDSPActive() || ambientActive || isolation.mode !== 'off';
+    audioEngine.setProcessingActive(needsProcessing);
+
     try {
       localStorage.setItem(STORAGE_DSP, JSON.stringify(dsp));
     } catch {
       // Ignore quota errors
     }
-  }, [dsp]);
+  }, [dsp, ambient, isolation.mode]);
 
   // Sync & persist Ambient settings
   useEffect(() => {

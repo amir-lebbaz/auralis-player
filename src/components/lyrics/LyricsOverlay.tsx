@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Edit3, FileText, Trash2, Upload } from 'lucide-react';
-import { useApp } from '../../state/AppContext';
+import { useApp, usePlaybackTime } from '../../state/AppContext';
 import {
   deleteLyrics,
   findActiveLyricIndex,
@@ -12,7 +12,8 @@ import {
 import { BidiText } from '../common/BidiText';
 
 export const LyricsOverlay: React.FC = () => {
-  const { currentTrack, tracks, player, seek, notify } = useApp();
+  const { currentTrack, tracks, seek, notify } = useApp();
+  const currentTime = usePlaybackTime();
   const [rawText, setRawText] = useState<string>('');
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -36,8 +37,8 @@ export const LyricsOverlay: React.FC = () => {
 
   const parsed = useMemo(() => parseLrc(rawText), [rawText]);
   const activeIdx = useMemo(
-    () => (parsed.isSynced ? findActiveLyricIndex(parsed.lines, player.currentTime) : -1),
-    [parsed.isSynced, parsed.lines, player.currentTime]
+    () => (parsed.isSynced ? findActiveLyricIndex(parsed.lines, currentTime) : -1),
+    [parsed.isSynced, parsed.lines, currentTime]
   );
 
   useEffect(() => {

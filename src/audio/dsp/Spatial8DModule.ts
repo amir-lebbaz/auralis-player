@@ -2,12 +2,16 @@ import type { IDSPModule } from '../../types/dsp';
 
 /**
  * 8D Spatial Audio processor using a smooth sine LFO driving StereoPannerNode.
- * Cleanly resets pan back to 0 (dead center) when disabled or bypassed.
+ *
+ * STRICTLY LAZY:
+ * Does NOT create or start the LFO OscillatorNode until explicitly enabled.
+ * Stops, disconnects, and nulls out the oscillator when disabled/bypassed.
+ * Always creates a fresh OscillatorNode on re-enable (avoiding InvalidStateError).
  */
 export class Spatial8DModule implements IDSPModule {
   readonly id = 'spatial-8d';
   readonly name = '8D Spatial Audio';
-  enabled = true;
+  enabled = false;
 
   private panner: StereoPannerNode | null = null;
   private lfo: OscillatorNode | null = null;
@@ -31,22 +35,37 @@ export class Spatial8DModule implements IDSPModule {
     this.ctx = context;
     const panner = context.createStereoPanner();
     panner.pan.value = 0;
+    this.panner = panner;
+    this.applyParams();
+  }
 
-    const lfo = context.createOscillator();
+  private startLfo(): void {
+    if (this.lfo || !this.ctx || !this.panner) return;
+    const lfo = this.ctx.createOscillator();
     lfo.type = 'sine';
     lfo.frequency.value = this.speedHz;
 
-    const lfoDepth = context.createGain();
+    const lfoDepth = this.ctx.createGain();
     lfoDepth.gain.value = 0;
 
     lfo.connect(lfoDepth);
-    lfoDepth.connect(panner.pan);
+    lfoDepth.connect(this.panner.pan);
     lfo.start();
 
-    this.panner = panner;
     this.lfo = lfo;
     this.lfoDepth = lfoDepth;
-    this.applyParams();
+  }
+
+  private stopLfo(): void {
+    if (this.lfo) {
+      try { this.lfo.stop(); } catch { /* already stopped */ }
+      try { this.lfo.disconnect(); } catch { /* no-op */ }
+      this.lfo = null;
+    }
+    if (this.lfoDepth) {
+      try { this.lfoDepth.disconnect(); } catch { /* no-op */ }
+      this.lfoDepth = null;
+    }
   }
 
   setState(active: boolean, speedHz: number, depth: number): void {
@@ -62,36 +81,31 @@ export class Spatial8DModule implements IDSPModule {
   }
 
   private applyParams(): void {
-    if (!this.ctx || !this.panner || !this.lfo || !this.lfoDepth) return;
+    if (!this.ctx || !this.panner) return;
     const now = this.ctx.currentTime;
-    const engaged = this.active && !this.bypassed;
-    this.lfo.frequency.setTargetAtTime(this.speedHz, now, 0.04);
-    this.lfoDepth.gain.setTargetAtTime(engaged ? this.depth : 0, now, 0.06);
+    const engaged = this.enabled && this.active && !this.bypassed && this.depth > 0.01;
+
     if (!engaged) {
+      this.stopLfo();
       this.panner.pan.setTargetAtTime(0, now, 0.06);
+      return;
+    }
+
+    this.startLfo();
+    if (this.lfo && this.lfoDepth) {
+      this.lfo.frequency.setTargetAtTime(this.speedHz, now, 0.04);
+      this.lfoDepth.gain.setTargetAtTime(this.depth, now, 0.06);
     }
   }
 
   disconnect(): void {
-    try {
-      this.panner?.disconnect();
-    } catch {
-      // Safe no-op
-    }
+    try { this.panner?.disconnect(); } catch { /* safe no-op */ }
   }
 
   dispose(): void {
-    try {
-      this.lfo?.stop();
-      this.lfo?.disconnect();
-      this.lfoDepth?.disconnect();
-    } catch {
-      // Safe no-op
-    }
+    this.stopLfo();
     this.disconnect();
     this.panner = null;
-    this.lfo = null;
-    this.lfoDepth = null;
     this.ctx = null;
   }
 }

@@ -30,6 +30,11 @@ export class StudioDSPController {
   private initializedModules = false;
   private lastSettings: DSPSettings | null = null;
   private lastChainSignature = '';
+  private hasActiveDSP = false;
+
+  isAnyDSPActive(): boolean {
+    return this.hasActiveDSP;
+  }
 
   attach(bus: DSPInsertBus): void {
     if (this.attachedBus === bus) return;
@@ -112,6 +117,16 @@ export class StudioDSPController {
       Boolean(settings.replayGainEnabled),
       Boolean(settings.nightModeEnabled)
     );
+
+    const anyActive =
+      vocalActive ||
+      pitchActive ||
+      eqActive ||
+      widenerActive ||
+      spatialActive ||
+      reverbActive ||
+      loudnessActive;
+    this.hasActiveDSP = anyActive;
 
     const signature = [
       vocalActive ? 1 : 0,

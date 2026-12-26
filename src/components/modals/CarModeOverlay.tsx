@@ -1,6 +1,6 @@
 import React from 'react';
 import { Car, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
-import { useApp } from '../../state/AppContext';
+import { useApp, usePlaybackTime } from '../../state/AppContext';
 import { BidiText } from '../common/BidiText';
 import { formatTime } from '../../utils/format';
 
@@ -16,10 +16,11 @@ export const CarModeOverlay: React.FC = () => {
     t,
   } = useApp();
 
+  const currentTime = usePlaybackTime();
   if (!carModeOpen) return null;
 
   const progress =
-    player.duration > 0 ? Math.min(100, Math.max(0, (player.currentTime / player.duration) * 100)) : 0;
+    player.duration > 0 ? Math.min(100, Math.max(0, (currentTime / player.duration) * 100)) : 0;
 
   return (
     <div
@@ -82,7 +83,7 @@ export const CarModeOverlay: React.FC = () => {
             />
           </div>
           <div className="flex items-center justify-between text-base sm:text-lg font-semibold tabular-nums text-[var(--text-secondary)]">
-            <span>{formatTime(player.currentTime)}</span>
+            <span>{formatTime(currentTime)}</span>
             <span>{formatTime(player.duration)}</span>
           </div>
         </div>

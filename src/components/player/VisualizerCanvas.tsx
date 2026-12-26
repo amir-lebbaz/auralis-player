@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { audioEngine } from '../../audio/AudioEngine';
+import { isNativeAndroid } from '../../native';
 import { useApp } from '../../state/AppContext';
 
 interface VisualizerCanvasProps {
@@ -7,10 +8,13 @@ interface VisualizerCanvasProps {
   className?: string;
 }
 
+const MIN_FRAME_INTERVAL_MS = 33; // max 30 fps
+
 /**
- * Lightweight 60fps HTML5 Canvas frequency visualizer driven by AnalyserNode.
- * Dynamically tinted with the active track's extracted accent color.
- * Pauses requestAnimationFrame when document is hidden to save battery.
+ * Lightweight 30fps HTML5 Canvas frequency visualizer driven by a ref-counted
+ * parallel AnalyserNode tap (masterGain -> analyser, never in the audio output path).
+ * - Capped DPR: 1 on native Android, 1.5 on desktop web
+ * - Pauses automatically when document is hidden OR canvas is scrolled out of view
  */
 export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
   variant = 'full',
@@ -26,17 +30,32 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
     if (!ctx) return;
 
     const accentHex = currentTrack?.accentColor || '#00E5FF';
+    const dpr = isNativeAndroid() ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
     let rafId = 0;
     let idlePhase = 0;
     let disposed = false;
+    let inView = true;
+    let lastDrawMs = 0;
+    let hasAnalyserLock = false;
 
     let cachedWidth = 0;
     let cachedHeight = 0;
     let cachedGrad: CanvasGradient | null = null;
     let freqBuffer: Uint8Array<ArrayBuffer> | null = null;
+    let activeAnalyser: AnalyserNode | null = null;
+
+    const syncAnalyserLock = (shouldAcquire: boolean) => {
+      if (shouldAcquire && !hasAnalyserLock) {
+        hasAnalyserLock = true;
+        activeAnalyser = audioEngine.acquireAnalyser();
+      } else if (!shouldAcquire && hasAnalyserLock) {
+        hasAnalyserLock = false;
+        activeAnalyser = null;
+        audioEngine.releaseAnalyser();
+      }
+    };
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
       cachedWidth = rect.width;
@@ -60,36 +79,30 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
         cancelAnimationFrame(rafId);
         rafId = 0;
       }
+      syncAnalyserLock(false);
     };
 
-    const draw = () => {
-      if (disposed || document.visibilityState === 'hidden') {
-        rafId = 0;
-        return;
-      }
-
+    const renderFrame = (nowMs: number) => {
       const width = cachedWidth;
       const height = cachedHeight;
       if (width > 0 && height > 0) {
         ctx.clearRect(0, 0, width, height);
 
-        const analyser = audioEngine.getAnalyserNode();
         const barCount = variant === 'mini' ? 18 : 44;
         const gap = variant === 'mini' ? 2 : 3;
         const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
 
         let hasFreq = false;
-        if (analyser && player.isPlaying) {
-          if (!freqBuffer || freqBuffer.length !== analyser.frequencyBinCount) {
-            freqBuffer = new Uint8Array(analyser.frequencyBinCount) as Uint8Array<ArrayBuffer>;
+        if (activeAnalyser && player.isPlaying) {
+          if (!freqBuffer || freqBuffer.length !== activeAnalyser.frequencyBinCount) {
+            freqBuffer = new Uint8Array(activeAnalyser.frequencyBinCount) as Uint8Array<ArrayBuffer>;
           }
-          analyser.getByteFrequencyData(freqBuffer);
+          activeAnalyser.getByteFrequencyData(freqBuffer);
           hasFreq = true;
         }
 
         if (cachedGrad) ctx.fillStyle = cachedGrad;
-
-        idlePhase += 0.035;
+        idlePhase += 0.06;
 
         for (let i = 0; i < barCount; i++) {
           let norm = 0.08;
@@ -113,35 +126,62 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
           ctx.fill();
         }
       }
+      lastDrawMs = nowMs;
+    };
 
-      if (player.isPlaying) {
-        rafId = requestAnimationFrame(draw);
+    const canAnimate = () =>
+      !disposed && inView && document.visibilityState !== 'hidden' && player.isPlaying;
+
+    const tick = (nowMs: number) => {
+      if (!canAnimate()) {
+        stopLoop();
+        return;
+      }
+      if (nowMs - lastDrawMs >= MIN_FRAME_INTERVAL_MS) {
+        renderFrame(nowMs);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const startIfActive = () => {
+      if (canAnimate()) {
+        syncAnalyserLock(true);
+        if (!rafId) {
+          rafId = requestAnimationFrame(tick);
+        }
       } else {
-        rafId = 0;
+        stopLoop();
+        if (!disposed && inView && document.visibilityState !== 'hidden') {
+          renderFrame(performance.now());
+        }
       }
     };
+
+    const io =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              inView = entries.some((entry) => entry.isIntersecting);
+              startIfActive();
+            },
+            { threshold: 0.01 }
+          )
+        : null;
+    if (io) io.observe(canvas);
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        stopLoop();
-      } else if (player.isPlaying && !rafId && !disposed) {
-        rafId = requestAnimationFrame(draw);
-      } else if (!disposed) {
-        draw();
-      }
+      startIfActive();
     };
-
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    if (document.visibilityState !== 'hidden') {
-      draw();
-    }
+    startIfActive();
 
     return () => {
       disposed = true;
       stopLoop();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       ro.disconnect();
+      io?.disconnect();
     };
   }, [player.isPlaying, currentTrack?.accentColor, variant]);
 

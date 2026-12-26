@@ -84,21 +84,50 @@ export const AppShell: React.FC = () => {
     updateMediaSessionMetadata(currentTrack, coverUrl);
   }, [currentTrack, coverUrls]);
 
-  const lastMediaPosRef = useRef(0);
+  // Pause-safe MediaSession state sync: only updates on discrete state changes or real seek/drift (>= 1.5s)
+  const lastMediaSyncRef = useRef<{
+    isPlaying: boolean;
+    duration: number;
+    playbackRate: number;
+    lastPos: number;
+    lastSyncMs: number;
+  }>({
+    isPlaying: false,
+    duration: 0,
+    playbackRate: 1.0,
+    lastPos: 0,
+    lastSyncMs: 0,
+  });
+
   useEffect(() => {
-    const nowPos = player.currentTime;
-    const jumped = Math.abs(nowPos - lastMediaPosRef.current) >= 4;
-    if (!jumped && player.isPlaying && lastMediaPosRef.current > 0) {
-      return;
-    }
-    lastMediaPosRef.current = nowPos;
-    updateMediaSessionState(
-      player.isPlaying,
-      player.currentTime,
-      player.duration,
-      player.playbackRate
-    );
-  }, [player.isPlaying, player.currentTime, player.duration, player.playbackRate]);
+    const pos = audioEngine.getCurrentTime();
+    lastMediaSyncRef.current = {
+      isPlaying: player.isPlaying,
+      duration: player.duration,
+      playbackRate: player.playbackRate,
+      lastPos: pos,
+      lastSyncMs: Date.now(),
+    };
+    updateMediaSessionState(player.isPlaying, pos, player.duration, player.playbackRate);
+  }, [player.isPlaying, player.duration, player.playbackRate, player.currentTrackId]);
+
+  useEffect(() => {
+    return audioEngine.subscribeTime((time) => {
+      const last = lastMediaSyncRef.current;
+      const nowMs = Date.now();
+      let seeked = false;
+      if (last.isPlaying) {
+        const expected =
+          last.lastPos + ((nowMs - last.lastSyncMs) / 1000) * Math.max(0.5, last.playbackRate);
+        seeked = Math.abs(time - expected) >= 1.5;
+      } else {
+        seeked = Math.abs(time - last.lastPos) >= 1.5;
+      }
+      if (!seeked) return;
+      lastMediaSyncRef.current = { ...last, lastPos: time, lastSyncMs: nowMs };
+      updateMediaSessionState(last.isPlaying, time, last.duration, last.playbackRate);
+    });
+  }, []);
 
   // Sleep timer End-of-Track hook
   useEffect(() => {

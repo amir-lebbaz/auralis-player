@@ -6,6 +6,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { audioEngine } from '../audio/AudioEngine';
 import {
@@ -66,7 +67,7 @@ import type {
 
 const COVERS_SCOPE = 'covers';
 const UNDO_TIMEOUT_MS = 5200;
-const RESUME_SAVE_INTERVAL_MS = 5000;
+const RESUME_SAVE_INTERVAL_MS = 15000;
 
 const ACCENT_PALETTE = [
   '#00E5FF',
@@ -304,8 +305,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastSyncedBridgeRef = useRef<{
     trackId: string | null;
     isPlaying: boolean;
-    posBucket: number;
-  }>({ trackId: null, isPlaying: false, posBucket: -1 });
+    duration: number;
+    playbackRate: number;
+    lastPos: number;
+    lastSyncMs: number;
+  }>({
+    trackId: null,
+    isPlaying: false,
+    duration: 0,
+    playbackRate: 1.0,
+    lastPos: 0,
+    lastSyncMs: 0,
+  });
+  const preloadedForTrackRef = useRef<string | null>(null);
+  const currentTrackRef = useRef<Track | null>(null);
   const searchWorkerRef = useRef<Worker | null>(null);
   const searchReqIdRef = useRef(0);
 
@@ -611,14 +624,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!force && now - lastResumeSaveAtRef.current < RESUME_SAVE_INTERVAL_MS) return;
     lastResumeSaveAtRef.current = now;
 
-    if (snap.duration > 0 && snap.currentTime >= snap.duration - 3) {
+    const pos = audioEngine.getCurrentTime();
+    if (snap.duration > 0 && pos >= snap.duration - 3) {
       delete resumePositionsRef.current[snap.currentTrackId];
       void clearResumePosition(snap.currentTrackId);
       return;
     }
-    if (snap.currentTime > 1) {
-      resumePositionsRef.current[snap.currentTrackId] = snap.currentTime;
-      void saveResumePosition(snap.currentTrackId, snap.currentTime);
+    if (pos > 1) {
+      resumePositionsRef.current[snap.currentTrackId] = pos;
+      void saveResumePosition(snap.currentTrackId, pos);
     }
   }, []);
 
@@ -760,14 +774,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [isReady, queueIds, player.currentTrackId]);
 
-  // Periodically save resume position while playing & reset consecutive error counter
+  // Keep currentTrackRef in sync for non-rendering time subscribers
+  currentTrackRef.current = currentTrack;
+
+  // Persist resume position at most once every 15s while playing (via subscribeTime, zero re-renders)
+  // plus immediately on visibilitychange (hidden)
   useEffect(() => {
-    if (!player.isPlaying) return;
-    if (player.currentTime > 1) {
-      consecutiveErrorsRef.current = 0;
-    }
-    saveCurrentResumePosition(false);
-  }, [player.isPlaying, player.currentTime, saveCurrentResumePosition]);
+    const unsub = audioEngine.subscribeTime((time) => {
+      if (!playerRef.current.isPlaying) return;
+      if (time > 1) {
+        consecutiveErrorsRef.current = 0;
+      }
+      saveCurrentResumePosition(false);
+    });
+    const onVisibility = () => {
+      if (document.hidden && playerRef.current.isPlaying) {
+        saveCurrentResumePosition(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [saveCurrentResumePosition]);
 
   // Save resume position immediately when pausing
   const wasPlayingRef = useRef(false);
@@ -778,37 +808,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     wasPlayingRef.current = player.isPlaying;
   }, [player.isPlaying, saveCurrentResumePosition]);
 
-  // Sync PlaybackBridge state on Android — ONLY on track change, play/pause toggle, or large seek jump
-  useEffect(() => {
+  // Sync PlaybackBridge state on Android with PAUSE-SAFE real seek/drift detection
+  const syncBridge = useCallback((time: number, force = false) => {
     if (!isNativeAndroid()) return;
-    const posBucket = Math.floor(player.currentTime);
+    const snap = playerRef.current;
+    const track = currentTrackRef.current;
+    const nowMs = Date.now();
     const last = lastSyncedBridgeRef.current;
-    const trackChanged = last.trackId !== player.currentTrackId;
-    const playChanged = last.isPlaying !== player.isPlaying;
-    const seeked = Math.abs(posBucket - last.posBucket) >= 8;
+    const trackChanged = last.trackId !== snap.currentTrackId;
+    const playChanged = last.isPlaying !== snap.isPlaying;
+    const metaChanged =
+      last.duration !== snap.duration || last.playbackRate !== snap.playbackRate;
 
-    if (!trackChanged && !playChanged && !seeked) return;
+    let seeked = false;
+    if (!trackChanged && !playChanged) {
+      if (snap.isPlaying) {
+        const expected =
+          last.lastPos + ((nowMs - last.lastSyncMs) / 1000) * Math.max(0.5, snap.playbackRate);
+        seeked = Math.abs(time - expected) >= 1.5;
+      } else {
+        // Still sync immediately if user seeks while paused
+        seeked = Math.abs(time - last.lastPos) >= 1.5;
+      }
+    }
+
+    if (!force && !trackChanged && !playChanged && !metaChanged && !seeked) return;
+
     lastSyncedBridgeRef.current = {
-      trackId: player.currentTrackId,
-      isPlaying: player.isPlaying,
-      posBucket,
+      trackId: snap.currentTrackId,
+      isPlaying: snap.isPlaying,
+      duration: snap.duration,
+      playbackRate: snap.playbackRate,
+      lastPos: time,
+      lastSyncMs: nowMs,
     };
 
-    if (!currentTrack) {
+    if (!track) {
       void PlaybackBridge.stopService();
       return;
     }
 
     void PlaybackBridge.updateState({
-      title: currentTrack.title,
-      artist: currentTrack.artist,
-      album: currentTrack.album,
-      coverPath: currentTrack.albumArtUri ?? null,
-      isPlaying: player.isPlaying,
-      positionSec: player.currentTime,
-      durationSec: player.duration || currentTrack.duration,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      coverPath: track.albumArtUri ?? null,
+      isPlaying: snap.isPlaying,
+      positionSec: time,
+      durationSec: snap.duration || track.duration,
     });
-  }, [currentTrack, player.currentTrackId, player.isPlaying, player.currentTime, player.duration]);
+  }, []);
+
+  // Discrete state transitions (track, play/pause, duration, playbackRate)
+  useEffect(() => {
+    syncBridge(audioEngine.getCurrentTime(), false);
+  }, [currentTrack, player.currentTrackId, player.isPlaying, player.duration, player.playbackRate, syncBridge]);
+
+  // Continuous time subscription for true seek detection ONLY (zero re-renders)
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    return audioEngine.subscribeTime((time) => {
+      syncBridge(time, false);
+    });
+  }, [syncBridge]);
 
   const loadAndPlayById = useCallback(
     async (trackId: string, autoplay = true) => {
@@ -829,11 +891,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [loadTrackSource, notify, persistSettings, saveCurrentResumePosition]
   );
 
-  // Preload next track onto inactive deck for gapless / instant crossfade transitions
+  // DEFERRED preloadNext: only trigger when active track enters the last 15s (or crossfade + 10s)
+  // to prevent Android Capacitor HTTPS I/O and decoder thread contention on track start.
   useEffect(() => {
+    preloadedForTrackRef.current = null;
     const currentId = player.currentTrackId;
-    if (!currentId || queueIds.length < 2) return;
-    if (player.shuffle) return; // Shuffle picks randomly on end
+    if (!currentId || queueIds.length < 2 || player.shuffle) return;
 
     const idx = queueIds.indexOf(currentId);
     if (idx === -1) return;
@@ -845,20 +908,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextMeta = trackMap.get(nextId);
     if (!nextMeta) return;
 
-    if (nextMeta.source === 'native' && nextMeta.filePath) {
-      const src = toWebAudioSrc(nextMeta.filePath);
-      if (src) audioEngine.preloadNext(src, nextMeta.id);
-    } else {
-      let cancelled = false;
-      void getAudioBlob(nextMeta.id).then((blob) => {
-        if (!cancelled && blob) {
-          audioEngine.preloadNext(blob, nextMeta.id);
-        }
-      });
-      return () => {
-        cancelled = true;
-      };
-    }
+    let cancelled = false;
+    const unsub = audioEngine.subscribeTime((time) => {
+      if (cancelled || preloadedForTrackRef.current === nextMeta.id) return;
+      const snap = playerRef.current;
+      if (!snap.isPlaying || snap.duration <= 0) return;
+
+      const leadSec = Math.max(15, 10 + 8); // safe headroom covering max 8s crossfade
+      if (snap.duration - time > leadSec) return;
+
+      preloadedForTrackRef.current = nextMeta.id;
+      if (nextMeta.source === 'native' && nextMeta.filePath) {
+        const src = toWebAudioSrc(nextMeta.filePath);
+        if (src) audioEngine.preloadNext(src, nextMeta.id);
+      } else {
+        void getAudioBlob(nextMeta.id).then((blob) => {
+          if (!cancelled && blob) {
+            audioEngine.preloadNext(blob, nextMeta.id);
+          }
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [player.currentTrackId, player.repeatMode, player.shuffle, queueIds, trackMap]);
 
   const playNext = useCallback(async () => {
@@ -887,7 +962,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const playPrevious = useCallback(async () => {
     const snap = playerRef.current;
-    if (snap.currentTime > 3) {
+    if (audioEngine.getCurrentTime() > 3) {
       audioEngine.seek(0);
       return;
     }
@@ -961,10 +1036,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           break;
         case 'seekforward':
-          audioEngine.seek(playerRef.current.currentTime + 10);
+          audioEngine.seek(audioEngine.getCurrentTime() + 10);
           break;
         case 'seekbackward':
-          audioEngine.seek(Math.max(0, playerRef.current.currentTime - 10));
+          audioEngine.seek(Math.max(0, audioEngine.getCurrentTime() - 10));
           break;
       }
     }).then((handle) => {
@@ -1401,98 +1476,179 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return out;
   }, [queueIds, trackMap]);
 
-  const value: AppContextValue = {
-    isReady,
-    isImporting,
-    isScanning,
-    importProgress,
-    tracks,
-    filteredTracks,
-    availableFolders,
-    playlists,
-    coverUrls,
-    queueIds,
-    queueTracks,
-    currentTrack,
-    player,
-    toasts,
+  const setPointA = useCallback(() => audioEngine.setPointA(), []);
+  const setPointB = useCallback(() => audioEngine.setPointB(), []);
+  const toggleABLoop = useCallback(() => audioEngine.toggleABLoop(), []);
+  const clearABLoop = useCallback(() => audioEngine.clearABLoop(), []);
 
-    activeTab,
-    setActiveTab,
-    selectedPlaylistId,
-    setSelectedPlaylistId,
-    searchQuery,
-    setSearchQuery,
-    sortBy,
-    setSortBy,
-    folderFilter,
-    setFolderFilter,
-    formatFilter,
-    setFormatFilter,
-    minDurationFilter,
-    setMinDurationFilter,
-    minBitrateFilter,
-    setMinBitrateFilter,
-    sidebarCollapsed,
-    toggleSidebar,
-    nowPlayingOpen,
-    setNowPlayingOpen,
-    queueDrawerOpen,
-    setQueueDrawerOpen,
-    playlistModalTrackId,
-    setPlaylistModalTrackId,
-    carModeOpen,
-    setCarModeOpen,
-    touchLockActive,
-    setTouchLockActive,
+  const value: AppContextValue = useMemo(
+    () => ({
+      isReady,
+      isImporting,
+      isScanning,
+      importProgress,
+      tracks,
+      filteredTracks,
+      availableFolders,
+      playlists,
+      coverUrls,
+      queueIds,
+      queueTracks,
+      currentTrack,
+      player,
+      toasts,
 
-    themeMode,
-    setThemeMode,
-    accentTheme,
-    setAccentTheme,
-    locale,
-    setLocale,
-    t,
-    scanSettings,
-    updateScanSettings,
-    resumeEnabled,
-    setResumeEnabled,
-    autoPlayOnConnect,
-    setAutoPlayOnConnect,
+      activeTab,
+      setActiveTab,
+      selectedPlaylistId,
+      setSelectedPlaylistId,
+      searchQuery,
+      setSearchQuery,
+      sortBy,
+      setSortBy,
+      folderFilter,
+      setFolderFilter,
+      formatFilter,
+      setFormatFilter,
+      minDurationFilter,
+      setMinDurationFilter,
+      minBitrateFilter,
+      setMinBitrateFilter,
+      sidebarCollapsed,
+      toggleSidebar,
+      nowPlayingOpen,
+      setNowPlayingOpen,
+      queueDrawerOpen,
+      setQueueDrawerOpen,
+      playlistModalTrackId,
+      setPlaylistModalTrackId,
+      carModeOpen,
+      setCarModeOpen,
+      touchLockActive,
+      setTouchLockActive,
 
-    importFiles,
-    rescanLibrary,
-    removeTrack,
-    cleanupOrphanCovers,
-    createPlaylist,
-    renamePlaylist,
-    deletePlaylist,
-    addTrackToPlaylist,
-    removeTrackFromPlaylist,
-    reorderPlaylistTracks,
+      themeMode,
+      setThemeMode,
+      accentTheme,
+      setAccentTheme,
+      locale,
+      setLocale,
+      t,
+      scanSettings,
+      updateScanSettings,
+      resumeEnabled,
+      setResumeEnabled,
+      autoPlayOnConnect,
+      setAutoPlayOnConnect,
 
-    playTrack,
-    playNext,
-    playPrevious,
-    togglePlay,
-    seek,
-    setVolume,
-    toggleMute,
-    setPlaybackRate,
-    cycleRepeatMode,
-    toggleShuffle,
-    setPointA: () => audioEngine.setPointA(),
-    setPointB: () => audioEngine.setPointB(),
-    toggleABLoop: () => audioEngine.toggleABLoop(),
-    clearABLoop: () => audioEngine.clearABLoop(),
+      importFiles,
+      rescanLibrary,
+      removeTrack,
+      cleanupOrphanCovers,
+      createPlaylist,
+      renamePlaylist,
+      deletePlaylist,
+      addTrackToPlaylist,
+      removeTrackFromPlaylist,
+      reorderPlaylistTracks,
 
-    addToQueue,
-    removeFromQueue,
-    clearQueue,
-    reorderQueue,
-    dismissToast,
-    notify,
-  };
+      playTrack,
+      playNext,
+      playPrevious,
+      togglePlay,
+      seek,
+      setVolume,
+      toggleMute,
+      setPlaybackRate,
+      cycleRepeatMode,
+      toggleShuffle,
+      setPointA,
+      setPointB,
+      toggleABLoop,
+      clearABLoop,
+
+      addToQueue,
+      removeFromQueue,
+      clearQueue,
+      reorderQueue,
+      dismissToast,
+      notify,
+    }),
+    [
+      isReady,
+      isImporting,
+      isScanning,
+      importProgress,
+      tracks,
+      filteredTracks,
+      availableFolders,
+      playlists,
+      coverUrls,
+      queueIds,
+      queueTracks,
+      currentTrack,
+      player,
+      toasts,
+      activeTab,
+      selectedPlaylistId,
+      searchQuery,
+      sortBy,
+      folderFilter,
+      formatFilter,
+      minDurationFilter,
+      minBitrateFilter,
+      sidebarCollapsed,
+      toggleSidebar,
+      nowPlayingOpen,
+      queueDrawerOpen,
+      playlistModalTrackId,
+      carModeOpen,
+      touchLockActive,
+      themeMode,
+      setThemeMode,
+      accentTheme,
+      setAccentTheme,
+      locale,
+      setLocale,
+      t,
+      scanSettings,
+      updateScanSettings,
+      resumeEnabled,
+      setResumeEnabled,
+      autoPlayOnConnect,
+      setAutoPlayOnConnect,
+      importFiles,
+      rescanLibrary,
+      removeTrack,
+      cleanupOrphanCovers,
+      createPlaylist,
+      renamePlaylist,
+      deletePlaylist,
+      addTrackToPlaylist,
+      removeTrackFromPlaylist,
+      reorderPlaylistTracks,
+      playTrack,
+      playNext,
+      playPrevious,
+      togglePlay,
+      seek,
+      setVolume,
+      toggleMute,
+      setPlaybackRate,
+      cycleRepeatMode,
+      toggleShuffle,
+      setPointA,
+      setPointB,
+      toggleABLoop,
+      clearABLoop,
+      addToQueue,
+      removeFromQueue,
+      clearQueue,
+      reorderQueue,
+      dismissToast,
+      notify,
+    ]
+  );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
@@ -1503,4 +1659,17 @@ export function useApp(): AppContextValue {
     throw new Error('useApp must be used inside AppProvider');
   }
   return ctx;
+}
+
+/**
+ * Isolated high-frequency playback time hook backed by useSyncExternalStore.
+ * Consumed ONLY by live progress displays (SeekBar, LyricsOverlay, CarModeOverlay)
+ * so AppProvider and heavy views never re-render on currentTime ticks.
+ */
+export function usePlaybackTime(): number {
+  return useSyncExternalStore(
+    audioEngine.subscribeTime,
+    audioEngine.getCurrentTime,
+    audioEngine.getCurrentTime
+  );
 }
