@@ -2,7 +2,13 @@ export type AudioFormat = 'mp3' | 'wav' | 'flac' | 'ogg' | 'm4a' | 'unknown';
 
 export type SortOption = 'dateAdded' | 'title' | 'artist' | 'duration';
 
-export type NavTab = 'library' | 'playlists' | 'queue' | 'studio' | 'insights';
+export type NavTab = 'library' | 'playlists' | 'queue' | 'studio' | 'insights' | 'settings';
+
+export type ThemeMode = 'dark-slate' | 'oled-black';
+
+export type AccentThemeId = 'aqua' | 'emerald' | 'amber' | 'neon-pink' | 'monochrome';
+
+export type AppLocale = 'en' | 'ar';
 
 export interface Track {
   id: string;
@@ -18,6 +24,30 @@ export interface Track {
   coverId: string | null;
   accentColor: string;
   gradientSeed: string;
+  source?: 'native' | 'indexeddb';
+  folderName?: string;
+  filePath?: string;
+  contentUri?: string;
+  albumArtUri?: string;
+  bitrate?: number;
+}
+
+export interface ScanSettings {
+  minDurationSec: number;
+  excludedFolders: string[];
+  autoPlayOnConnect: boolean;
+}
+
+export const DEFAULT_SCAN_SETTINGS: ScanSettings = {
+  minDurationSec: 30,
+  excludedFolders: ['WhatsApp Audio', 'Recordings', 'Ringtones'],
+  autoPlayOnConnect: false,
+};
+
+export interface QueueState {
+  trackIds: string[];
+  currentTrackId: string | null;
+  currentIndex: number;
 }
 
 export interface AudioBlobRecord {
@@ -51,6 +81,11 @@ export interface AppSettings {
   shuffle: boolean;
   sidebarCollapsed: boolean;
   lastTrackId: string | null;
+  themeMode?: ThemeMode;
+  accentTheme?: AccentThemeId;
+  locale?: AppLocale;
+  autoPlayOnConnect?: boolean;
+  resumeEnabled?: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -61,6 +96,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   shuffle: false,
   sidebarCollapsed: false,
   lastTrackId: null,
+  themeMode: 'dark-slate',
+  accentTheme: 'aqua',
+  locale: 'en',
+  autoPlayOnConnect: false,
+  resumeEnabled: true,
 };
 
 export const SUPPORTED_EXTENSIONS = ['mp3', 'wav', 'flac', 'ogg', 'm4a'] as const;

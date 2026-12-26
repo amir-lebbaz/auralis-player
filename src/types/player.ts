@@ -25,4 +25,6 @@ export interface ToastMessage {
   id: string;
   message: string;
   tone: 'info' | 'success' | 'error';
+  actionLabel?: string;
+  onAction?: () => void;
 }

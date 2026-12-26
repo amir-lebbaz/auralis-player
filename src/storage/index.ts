@@ -4,3 +4,6 @@ export * from './playlistRepository';
 export * from './settingsRepository';
 export * from './metadataParser';
 export * from './coverArt';
+export * from './scanRepository';
+export * from './backup';
+export * from './m3u';

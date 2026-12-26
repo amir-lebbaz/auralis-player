@@ -5,28 +5,42 @@ import type { RepeatMode } from '../types/library';
 
 type SnapshotListener = (snapshot: PlayerSnapshot) => void;
 type TrackEndedListener = () => void;
+type TrackErrorListener = (trackId: string, reason: string) => void;
 type GraphReadyListener = (ctx: AudioContext, bus: DSPInsertBus, ambientDest: GainNode) => void;
 
-const AUDIO_SCOPE = 'activeAudio';
+interface AudioDeck {
+  id: 'A' | 'B';
+  el: HTMLAudioElement;
+  source: MediaElementAudioSourceNode | null;
+  fadeGain: GainNode | null;
+  trackId: string | null;
+  urlScope: string;
+  fadeOutTimer: number | null;
+}
+
+const PLAY_PAUSE_FADE_SEC = 0.12;
 
 /**
- * Modular, memory-safe Web Audio playback engine (Phase 1 + Phase 2 DSP/Ambient hooks).
+ * Dual-Deck, memory-safe Web Audio playback engine with smooth play/pause fades,
+ * true simultaneous crossfade, gapless deck swapping, and native URL streaming.
  *
  * Audio Graph:
- *   HTMLAudioElement
- *     -> MediaElementAudioSourceNode
- *     -> MusicFadeGain (Crossfade + Adaptive Comp)
- *     -> DSPInsertBus (VocalReducer -> EQ -> Widener -> 8D -> Reverb)
+ *   deckA (HTMLAudioElement) -> sourceA -> fadeGainA ┐
+ *                                                    ├-> musicBus (Adaptive Comp)
+ *   deckB (HTMLAudioElement) -> sourceB -> fadeGainB ┘
+ *     -> DSPInsertBus (VocalReducer -> PitchShifter -> EQ -> Widener -> 8D -> Reverb -> Loudness)
  *     -> MasterLimiter (DynamicsCompressorNode)
  *     -> MasterGainNode (Volume / Mute / Sleep Fade)  <-- AmbientBus connects here (bypassing Music FX)
  *     -> AnalyserNode (60fps Visualizer)
  *     -> AudioContext.destination
  */
 export class AudioEngine {
-  private audioEl: HTMLAudioElement;
+  private deckA: AudioDeck;
+  private deckB: AudioDeck;
+  private activeDeck: AudioDeck;
+
   private context: AudioContext | null = null;
-  private sourceNode: MediaElementAudioSourceNode | null = null;
-  private musicFadeGain: GainNode | null = null;
+  private musicBus: GainNode | null = null;
   private dspBus: DSPInsertBus | null = null;
   private masterLimiter: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
@@ -37,9 +51,11 @@ export class AudioEngine {
   private crossfadeSec = 0;
   private adaptiveCompLinear = 1.0;
   private sleepFadeFactor = 1.0;
+  private pauseFadeToken = 0;
 
   private listeners = new Set<SnapshotListener>();
   private onEndedListeners = new Set<TrackEndedListener>();
+  private onTrackErrorListeners = new Set<TrackErrorListener>();
   private onGraphReadyListeners = new Set<GraphReadyListener>();
 
   private state: PlayerSnapshot = {
@@ -58,12 +74,40 @@ export class AudioEngine {
   };
 
   constructor() {
-    this.audioEl = new Audio();
-    this.audioEl.preload = 'metadata';
-    this.audioEl.crossOrigin = 'anonymous';
-    this.audioEl.preservesPitch = true;
+    this.deckA = this.createDeck('A', 'activeAudioA');
+    this.deckB = this.createDeck('B', 'activeAudioB');
+    this.activeDeck = this.deckA;
+  }
 
-    this.bindAudioEvents();
+  private createDeck(id: 'A' | 'B', urlScope: string): AudioDeck {
+    const el = new Audio();
+    el.preload = 'metadata';
+    el.crossOrigin = 'anonymous';
+    el.preservesPitch = true;
+
+    const deck: AudioDeck = {
+      id,
+      el,
+      source: null,
+      fadeGain: null,
+      trackId: null,
+      urlScope,
+      fadeOutTimer: null,
+    };
+
+    this.bindDeckEvents(deck);
+    return deck;
+  }
+
+  private get inactiveDeck(): AudioDeck {
+    return this.activeDeck === this.deckA ? this.deckB : this.deckA;
+  }
+
+  private clearDeckTimer(deck: AudioDeck): void {
+    if (deck.fadeOutTimer !== null) {
+      window.clearTimeout(deck.fadeOutTimer);
+      deck.fadeOutTimer = null;
+    }
   }
 
   /** Lazily initialize AudioContext on first user gesture to comply with autoplay rules. */
@@ -76,14 +120,13 @@ export class AudioEngine {
     if (!AudioCtx) return;
 
     const ctx = new AudioCtx();
-    const source = ctx.createMediaElementSource(this.audioEl);
-    const fadeGain = ctx.createGain();
+    const musicBus = ctx.createGain();
     const bus = new DSPInsertBus(ctx);
     const limiter = ctx.createDynamicsCompressor();
     const gain = ctx.createGain();
     const analyser = ctx.createAnalyser();
 
-    fadeGain.gain.value = this.adaptiveCompLinear;
+    musicBus.gain.value = this.adaptiveCompLinear;
 
     // Gentle peak limiter prevents clipping when stacking Bass Boost + EQ + Reverb + Ambient
     limiter.threshold.value = -2.0;
@@ -96,17 +139,26 @@ export class AudioEngine {
     analyser.smoothingTimeConstant = 0.78;
     gain.gain.value = this.computeMasterGain();
 
-    // Signal chain
-    source.connect(fadeGain);
-    fadeGain.connect(bus.input);
+    // Wire both decks into shared musicBus
+    for (const deck of [this.deckA, this.deckB]) {
+      const source = ctx.createMediaElementSource(deck.el);
+      const fadeGain = ctx.createGain();
+      fadeGain.gain.value = deck === this.activeDeck ? 1 : 0;
+      source.connect(fadeGain);
+      fadeGain.connect(musicBus);
+      deck.source = source;
+      deck.fadeGain = fadeGain;
+    }
+
+    // Shared signal chain
+    musicBus.connect(bus.input);
     bus.output.connect(limiter);
     limiter.connect(gain);
     gain.connect(analyser);
     analyser.connect(ctx.destination);
 
     this.context = ctx;
-    this.sourceNode = source;
-    this.musicFadeGain = fadeGain;
+    this.musicBus = musicBus;
     this.dspBus = bus;
     this.masterLimiter = limiter;
     this.masterGain = gain;
@@ -130,36 +182,44 @@ export class AudioEngine {
         timeConstant
       );
     } else {
-      this.audioEl.muted = this.state.muted;
-      this.audioEl.volume = Math.max(0, Math.min(1, this.state.volume * this.sleepFadeFactor));
+      const fallbackVol = Math.max(0, Math.min(1, this.state.volume * this.sleepFadeFactor));
+      this.deckA.el.muted = this.state.muted;
+      this.deckB.el.muted = this.state.muted;
+      this.deckA.el.volume = fallbackVol;
+      this.deckB.el.volume = fallbackVol;
     }
   }
 
-  private bindAudioEvents(): void {
-    this.audioEl.addEventListener('loadedmetadata', () => {
-      const duration = Number.isFinite(this.audioEl.duration) ? this.audioEl.duration : 0;
+  private bindDeckEvents(deck: AudioDeck): void {
+    deck.el.addEventListener('loadedmetadata', () => {
+      if (deck !== this.activeDeck) return;
+      const duration = Number.isFinite(deck.el.duration) ? deck.el.duration : 0;
       this.patchState({ duration, isLoading: false, error: null });
     });
 
-    this.audioEl.addEventListener('timeupdate', () => {
+    deck.el.addEventListener('timeupdate', () => {
+      if (deck !== this.activeDeck) return;
       this.checkABLoop();
-      this.patchState({ currentTime: this.audioEl.currentTime });
+      this.patchState({ currentTime: deck.el.currentTime });
     });
 
-    this.audioEl.addEventListener('play', () => {
+    deck.el.addEventListener('play', () => {
+      if (deck !== this.activeDeck) return;
       this.patchState({ isPlaying: true, isLoading: false, error: null });
       this.startFrameLoop();
     });
 
-    this.audioEl.addEventListener('pause', () => {
+    deck.el.addEventListener('pause', () => {
+      if (deck !== this.activeDeck) return;
       this.patchState({ isPlaying: false });
       this.stopFrameLoop();
     });
 
-    this.audioEl.addEventListener('ended', () => {
+    deck.el.addEventListener('ended', () => {
+      if (deck !== this.activeDeck) return;
       this.stopFrameLoop();
       if (this.state.repeatMode === 'one') {
-        this.audioEl.currentTime = 0;
+        deck.el.currentTime = 0;
         void this.play();
         return;
       }
@@ -169,35 +229,45 @@ export class AudioEngine {
       }
     });
 
-    this.audioEl.addEventListener('error', () => {
+    deck.el.addEventListener('error', () => {
+      if (deck !== this.activeDeck) return;
+      // Ignore error fired when clearing src
+      if (!deck.el.getAttribute('src')) return;
       this.stopFrameLoop();
+      const reason = 'Unable to decode or play this audio file.';
+      const failedTrackId = deck.trackId ?? this.state.currentTrackId;
       this.patchState({
         isPlaying: false,
         isLoading: false,
-        error: 'Unable to decode or play this audio file.',
+        error: reason,
       });
+      if (failedTrackId) {
+        for (const cb of this.onTrackErrorListeners) {
+          cb(failedTrackId, reason);
+        }
+      }
     });
   }
 
   private checkABLoop(): void {
     const { pointA, pointB, enabled } = this.state.abLoop;
     if (!enabled || pointA === null || pointB === null || pointB <= pointA) return;
-    if (this.audioEl.currentTime >= pointB) {
-      this.audioEl.currentTime = pointA;
+    if (this.activeDeck.el.currentTime >= pointB) {
+      this.activeDeck.el.currentTime = pointA;
     }
   }
 
   private startFrameLoop(): void {
     if (this.rafId !== null) return;
     const tick = (now: number) => {
-      if (this.audioEl.paused) {
+      if (this.activeDeck.el.paused) {
         this.rafId = null;
         return;
       }
       this.checkABLoop();
       if (now - this.lastEmitTime >= 65) {
         this.lastEmitTime = now;
-        this.patchState({ currentTime: this.audioEl.currentTime });
+        this.patchState({ currentTime: this.activeDeck.el.currentTime });
       }
       this.rafId = requestAnimationFrame(tick);
     };
@@ -234,6 +304,13 @@ export class AudioEngine {
     this.onEndedListeners.add(listener);
     return () => {
       this.onEndedListeners.delete(listener);
+    };
+  }
+
+  onTrackError(listener: TrackErrorListener): () => void {
+    this.onTrackErrorListeners.add(listener);
+    return () => {
+      this.onTrackErrorListeners.delete(listener);
     };
   }
 
@@ -276,20 +353,213 @@ export class AudioEngine {
     }
   }
 
-  async loadTrack(trackId: string, blob: Blob, autoplay = true, fallbackDuration = 0): Promise<void> {
-    this.ensureGraph();
+  /**
+   * Preload the next track onto the inactive deck for gapless or instant crossfade swaps.
+   */
+  preloadNext(urlOrBlob: string | Blob, trackId: string): void {
+    if (!trackId || this.activeDeck.trackId === trackId) return;
+    const deck = this.inactiveDeck;
+    if (deck.trackId === trackId && deck.el.getAttribute('src')) return;
 
-    const fadeSec = this.crossfadeSec;
-    if (autoplay && fadeSec > 0 && !this.audioEl.paused && this.musicFadeGain && this.context) {
-      const fadeOutMs = Math.min(450, Math.max(120, fadeSec * 90));
-      this.musicFadeGain.gain.setTargetAtTime(0, this.context.currentTime, fadeOutMs / 3000);
-      await new Promise((r) => window.setTimeout(r, fadeOutMs));
+    this.clearDeckTimer(deck);
+    deck.el.pause();
+    deck.trackId = trackId;
+    deck.el.preload = 'auto';
+
+    if (typeof urlOrBlob === 'string') {
+      objectUrlManager.revokeSingle(deck.urlScope);
+      deck.el.src = urlOrBlob;
+    } else {
+      const url = objectUrlManager.setSingle(deck.urlScope, urlOrBlob);
+      deck.el.src = url;
     }
 
-    this.audioEl.pause();
+    deck.el.playbackRate = this.state.playbackRate;
+    deck.el.load();
+
+    if (deck.fadeGain && this.context) {
+      deck.fadeGain.gain.cancelScheduledValues(this.context.currentTime);
+      deck.fadeGain.gain.setValueAtTime(0, this.context.currentTime);
+    }
+  }
+
+  /**
+   * Load and optionally play a track from a direct URL (e.g. Capacitor.convertFileSrc on Android)
+   * without copying file bytes into IndexedDB.
+   */
+  async loadTrackUrl(
+    trackId: string,
+    url: string,
+    autoplay = true,
+    fallbackDuration = 0
+  ): Promise<void> {
+    await this.loadInternal(trackId, url, false, autoplay, fallbackDuration);
+  }
+
+  /**
+   * Load and optionally play a track from a Blob (web IndexedDB fallback).
+   */
+  async loadTrack(
+    trackId: string,
+    blob: Blob,
+    autoplay = true,
+    fallbackDuration = 0
+  ): Promise<void> {
+    await this.loadInternal(trackId, blob, true, autoplay, fallbackDuration);
+  }
+
+  private async loadInternal(
+    trackId: string,
+    source: string | Blob,
+    isBlob: boolean,
+    autoplay: boolean,
+    fallbackDuration: number
+  ): Promise<void> {
+    this.ensureGraph();
+    this.pauseFadeToken++;
+
+    const outgoing = this.activeDeck;
+    const incoming = this.inactiveDeck;
+    const wasPlaying = !outgoing.el.paused && Boolean(outgoing.el.getAttribute('src'));
+    const preloadedHit = incoming.trackId === trackId && Boolean(incoming.el.getAttribute('src'));
+    const useCrossfade =
+      autoplay && this.crossfadeSec > 0 && wasPlaying && outgoing.trackId !== trackId;
+
+    if (useCrossfade) {
+      // Swap decks for true simultaneous crossfade
+      this.clearDeckTimer(outgoing);
+      this.clearDeckTimer(incoming);
+
+      const fadeDur = Math.max(0.15, Math.min(8.0, this.crossfadeSec));
+      const now = this.context?.currentTime ?? 0;
+
+      // Fade OUT outgoing deck simultaneously
+      if (outgoing.fadeGain && this.context) {
+        const g = outgoing.fadeGain.gain;
+        g.cancelScheduledValues(now);
+        g.setValueAtTime(Math.max(0.001, g.value), now);
+        g.linearRampToValueAtTime(0, now + fadeDur);
+      }
+
+      outgoing.fadeOutTimer = window.setTimeout(() => {
+        outgoing.el.pause();
+        outgoing.fadeOutTimer = null;
+      }, Math.ceil(fadeDur * 1000) + 40);
+
+      // Prepare incoming deck
+      this.activeDeck = incoming;
+      if (!preloadedHit) {
+        incoming.trackId = trackId;
+        if (isBlob) {
+          incoming.el.src = objectUrlManager.setSingle(incoming.urlScope, source as Blob);
+        } else {
+          objectUrlManager.revokeSingle(incoming.urlScope);
+          incoming.el.src = source as string;
+        }
+        incoming.el.load();
+      } else if (!isBlob) {
+        // Keep preloaded URL ready; ensure playback starts cleanly from 0
+        incoming.el.currentTime = 0;
+      } else {
+        incoming.el.currentTime = 0;
+      }
+
+      incoming.el.playbackRate = this.state.playbackRate;
+      const duration =
+        preloadedHit && Number.isFinite(incoming.el.duration) && incoming.el.duration > 0
+          ? incoming.el.duration
+          : fallbackDuration;
+
+      this.patchState({
+        currentTrackId: trackId,
+        isLoading: !preloadedHit,
+        currentTime: 0,
+        duration,
+        error: null,
+        abLoop: { pointA: null, pointB: null, enabled: false },
+      });
+
+      if (incoming.fadeGain && this.context) {
+        const g = incoming.fadeGain.gain;
+        g.cancelScheduledValues(now);
+        g.setValueAtTime(0.001, now);
+        g.linearRampToValueAtTime(1.0, now + fadeDur);
+      }
+
+      await this.resumeContext();
+      try {
+        await incoming.el.play();
+      } catch (err) {
+        this.handlePlayError(trackId, err);
+      }
+      return;
+    }
+
+    // Gapless preload hit when crossfade is disabled
+    if (preloadedHit && outgoing.trackId !== trackId) {
+      this.clearDeckTimer(outgoing);
+      this.clearDeckTimer(incoming);
+
+      if (outgoing.fadeGain && this.context && wasPlaying) {
+        const now = this.context.currentTime;
+        outgoing.fadeGain.gain.cancelScheduledValues(now);
+        outgoing.fadeGain.gain.setTargetAtTime(0, now, 0.01);
+        outgoing.fadeOutTimer = window.setTimeout(() => {
+          outgoing.el.pause();
+          outgoing.fadeOutTimer = null;
+        }, 35);
+      } else {
+        outgoing.el.pause();
+      }
+
+      this.activeDeck = incoming;
+      incoming.el.currentTime = 0;
+      incoming.el.playbackRate = this.state.playbackRate;
+      const duration =
+        Number.isFinite(incoming.el.duration) && incoming.el.duration > 0
+          ? incoming.el.duration
+          : fallbackDuration;
+
+      this.patchState({
+        currentTrackId: trackId,
+        isLoading: false,
+        currentTime: 0,
+        duration,
+        error: null,
+        abLoop: { pointA: null, pointB: null, enabled: false },
+      });
+
+      if (autoplay) {
+        if (incoming.fadeGain && this.context) {
+          const now = this.context.currentTime;
+          incoming.fadeGain.gain.cancelScheduledValues(now);
+          incoming.fadeGain.gain.setValueAtTime(0.001, now);
+          incoming.fadeGain.gain.linearRampToValueAtTime(1.0, now + 0.04);
+        }
+        await this.resumeContext();
+        try {
+          await incoming.el.play();
+        } catch (err) {
+          this.handlePlayError(trackId, err);
+        }
+      }
+      return;
+    }
+
+    // Standard single-deck load
+    this.clearDeckTimer(outgoing);
+    outgoing.el.pause();
     this.stopFrameLoop();
 
-    const url = objectUrlManager.setSingle(AUDIO_SCOPE, blob);
+    outgoing.trackId = trackId;
+    if (isBlob) {
+      outgoing.el.src = objectUrlManager.setSingle(outgoing.urlScope, source as Blob);
+    } else {
+      objectUrlManager.revokeSingle(outgoing.urlScope);
+      outgoing.el.src = source as string;
+    }
+    outgoing.el.playbackRate = this.state.playbackRate;
+    outgoing.el.load();
 
     this.patchState({
       currentTrackId: trackId,
@@ -300,36 +570,36 @@ export class AudioEngine {
       abLoop: { pointA: null, pointB: null, enabled: false },
     });
 
-    this.audioEl.src = url;
-    this.audioEl.playbackRate = this.state.playbackRate;
-    this.audioEl.load();
-
     if (autoplay) {
-      if (fadeSec > 0 && this.musicFadeGain && this.context) {
-        this.musicFadeGain.gain.setValueAtTime(0.001, this.context.currentTime);
-        this.musicFadeGain.gain.linearRampToValueAtTime(
-          this.adaptiveCompLinear,
-          this.context.currentTime + Math.min(fadeSec, 4.0)
-        );
-      } else if (this.musicFadeGain && this.context) {
-        this.musicFadeGain.gain.setTargetAtTime(
-          this.adaptiveCompLinear,
-          this.context.currentTime,
-          0.02
-        );
-      }
       await this.play();
     } else {
       this.patchState({ isLoading: false });
     }
   }
 
+  private handlePlayError(trackId: string, _err: unknown): void {
+    this.patchState({ isPlaying: false, isLoading: false });
+    // Only emit track error when element itself reports an error (autoplay blocks shouldn't skip)
+    if (this.activeDeck.el.error && trackId) {
+      const reason = 'Unable to decode or play this audio file.';
+      this.patchState({ error: reason });
+      for (const cb of this.onTrackErrorListeners) {
+        cb(trackId, reason);
+      }
+    }
+  }
+
   clearTrack(): void {
-    this.audioEl.pause();
+    this.pauseFadeToken++;
     this.stopFrameLoop();
-    this.audioEl.removeAttribute('src');
-    this.audioEl.load();
-    objectUrlManager.revokeSingle(AUDIO_SCOPE);
+    for (const deck of [this.deckA, this.deckB]) {
+      this.clearDeckTimer(deck);
+      deck.el.pause();
+      deck.el.removeAttribute('src');
+      deck.el.load();
+      deck.trackId = null;
+      objectUrlManager.revokeSingle(deck.urlScope);
+    }
     this.patchState({
       currentTrackId: null,
       isPlaying: false,
@@ -342,21 +612,52 @@ export class AudioEngine {
   }
 
   async play(): Promise<void> {
+    this.pauseFadeToken++;
     await this.resumeContext();
+    const deck = this.activeDeck;
+    this.clearDeckTimer(deck);
+
+    if (deck.fadeGain && this.context) {
+      const now = this.context.currentTime;
+      deck.fadeGain.gain.cancelScheduledValues(now);
+      deck.fadeGain.gain.setValueAtTime(0.001, now);
+      deck.fadeGain.gain.linearRampToValueAtTime(1.0, now + PLAY_PAUSE_FADE_SEC);
+    }
+
     try {
-      await this.audioEl.play();
-    } catch {
-      this.patchState({ isPlaying: false, isLoading: false });
+      await deck.el.play();
+    } catch (err) {
+      this.handlePlayError(deck.trackId ?? this.state.currentTrackId ?? '', err);
     }
   }
 
   pause(): void {
-    this.audioEl.pause();
+    const deck = this.activeDeck;
+    if (deck.el.paused) return;
+
+    const token = ++this.pauseFadeToken;
+    if (deck.fadeGain && this.context) {
+      const now = this.context.currentTime;
+      const g = deck.fadeGain.gain;
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(Math.max(0.001, g.value), now);
+      g.linearRampToValueAtTime(0.001, now + PLAY_PAUSE_FADE_SEC);
+
+      this.clearDeckTimer(deck);
+      deck.fadeOutTimer = window.setTimeout(() => {
+        deck.fadeOutTimer = null;
+        if (this.pauseFadeToken === token && deck === this.activeDeck) {
+          deck.el.pause();
+        }
+      }, Math.ceil(PLAY_PAUSE_FADE_SEC * 1000) + 10);
+    } else {
+      deck.el.pause();
+    }
   }
 
   async togglePlay(): Promise<void> {
     if (!this.state.currentTrackId) return;
-    if (this.audioEl.paused) {
+    if (this.activeDeck.el.paused) {
       await this.play();
     } else {
       this.pause();
@@ -365,9 +666,9 @@ export class AudioEngine {
 
   seek(seconds: number): void {
     if (!this.state.currentTrackId) return;
-    const duration = this.state.duration || this.audioEl.duration || 0;
+    const duration = this.state.duration || this.activeDeck.el.duration || 0;
     const clamped = Math.max(0, Math.min(seconds, duration > 0 ? duration : seconds));
-    this.audioEl.currentTime = clamped;
+    this.activeDeck.el.currentTime = clamped;
     this.patchState({ currentTime: clamped });
   }
 
@@ -392,12 +693,14 @@ export class AudioEngine {
 
   setPlaybackRate(rate: number): void {
     const clamped = Math.max(0.5, Math.min(2.0, Number(rate.toFixed(2))));
-    this.audioEl.playbackRate = clamped;
+    this.deckA.el.playbackRate = clamped;
+    this.deckB.el.playbackRate = clamped;
     this.patchState({ playbackRate: clamped });
   }
 
   setPreservesPitch(preserve: boolean): void {
-    this.audioEl.preservesPitch = preserve;
+    this.deckA.el.preservesPitch = preserve;
+    this.deckB.el.preservesPitch = preserve;
   }
 
   setCrossfadeDuration(seconds: number): void {
@@ -406,8 +709,8 @@ export class AudioEngine {
 
   setAdaptiveMusicComp(gainLinear: number): void {
     this.adaptiveCompLinear = Math.max(0.85, Math.min(1.45, gainLinear));
-    if (this.musicFadeGain && this.context) {
-      this.musicFadeGain.gain.setTargetAtTime(
+    if (this.musicBus && this.context) {
+      this.musicBus.gain.setTargetAtTime(
         this.adaptiveCompLinear,
         this.context.currentTime,
         0.18
@@ -424,7 +727,7 @@ export class AudioEngine {
   }
 
   setPointA(time?: number): void {
-    const pointA = time !== undefined ? time : this.audioEl.currentTime;
+    const pointA = time !== undefined ? time : this.activeDeck.el.currentTime;
     const prev = this.state.abLoop;
     const pointB = prev.pointB !== null && prev.pointB > pointA ? prev.pointB : null;
     const enabled = pointB !== null ? prev.enabled : false;
@@ -432,7 +735,7 @@ export class AudioEngine {
   }
 
   setPointB(time?: number): void {
-    const pointB = time !== undefined ? time : this.audioEl.currentTime;
+    const pointB = time !== undefined ? time : this.activeDeck.el.currentTime;
     const prev = this.state.abLoop;
     if (prev.pointA === null || pointB <= prev.pointA + 0.05) return;
     const abLoop: ABLoopState = { pointA: prev.pointA, pointB, enabled: true };
@@ -443,8 +746,8 @@ export class AudioEngine {
     const prev = this.state.abLoop;
     if (prev.pointA === null || prev.pointB === null || prev.pointB <= prev.pointA) return;
     const nextEnabled = !prev.enabled;
-    if (nextEnabled && this.audioEl.currentTime >= prev.pointB) {
-      this.audioEl.currentTime = prev.pointA;
+    if (nextEnabled && this.activeDeck.el.currentTime >= prev.pointB) {
+      this.activeDeck.el.currentTime = prev.pointA;
     }
     this.patchState({ abLoop: { ...prev, enabled: nextEnabled } });
   }
@@ -456,8 +759,13 @@ export class AudioEngine {
   dispose(): void {
     this.clearTrack();
     this.dspBus?.dispose();
-    this.sourceNode?.disconnect();
-    this.musicFadeGain?.disconnect();
+    for (const deck of [this.deckA, this.deckB]) {
+      deck.source?.disconnect();
+      deck.fadeGain?.disconnect();
+      deck.source = null;
+      deck.fadeGain = null;
+    }
+    this.musicBus?.disconnect();
     this.masterLimiter?.disconnect();
     this.masterGain?.disconnect();
     this.analyser?.disconnect();
@@ -467,6 +775,7 @@ export class AudioEngine {
     }
     this.listeners.clear();
     this.onEndedListeners.clear();
+    this.onTrackErrorListeners.clear();
     this.onGraphReadyListeners.clear();
   }
 }

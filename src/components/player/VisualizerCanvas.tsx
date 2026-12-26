@@ -10,6 +10,7 @@ interface VisualizerCanvasProps {
 /**
  * Lightweight 60fps HTML5 Canvas frequency visualizer driven by AnalyserNode.
  * Dynamically tinted with the active track's extracted accent color.
+ * Pauses requestAnimationFrame when document is hidden to save battery.
  */
 export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
   variant = 'full',
@@ -27,6 +28,7 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
     const accentHex = currentTrack?.accentColor || '#00E5FF';
     let rafId = 0;
     let idlePhase = 0;
+    let disposed = false;
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -41,7 +43,19 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
     const ro = new ResizeObserver(resize);
     ro.observe(canvas);
 
+    const stopLoop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
     const draw = () => {
+      if (disposed || document.visibilityState === 'hidden') {
+        rafId = 0;
+        return;
+      }
+
       const rect = canvas.getBoundingClientRect();
       const width = rect.width;
       const height = rect.height;
@@ -70,14 +84,12 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
         for (let i = 0; i < barCount; i++) {
           let norm = 0.08;
           if (freqData) {
-            // Focus on musical low-to-high spectrum (skip ultra-high dead bins)
             const binIdx = Math.min(
               freqData.length - 1,
               Math.floor((i / barCount) * (freqData.length * 0.72))
             );
             norm = Math.max(0.06, freqData[binIdx] / 255);
           } else {
-            // Calm subtle OLED breathing bar when paused
             norm = 0.08 + 0.05 * Math.sin(idlePhase + i * 0.45);
           }
 
@@ -94,13 +106,31 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
 
       if (player.isPlaying) {
         rafId = requestAnimationFrame(draw);
+      } else {
+        rafId = 0;
       }
     };
 
-    draw();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopLoop();
+      } else if (player.isPlaying && !rafId && !disposed) {
+        rafId = requestAnimationFrame(draw);
+      } else if (!disposed) {
+        draw();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    if (document.visibilityState !== 'hidden') {
+      draw();
+    }
 
     return () => {
-      cancelAnimationFrame(rafId);
+      disposed = true;
+      stopLoop();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       ro.disconnect();
     };
   }, [player.isPlaying, currentTrack?.accentColor, variant]);

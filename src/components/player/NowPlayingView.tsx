@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  Car,
   ChevronDown,
   Download,
   FileText,
   ListMusic,
   ListPlus,
+  Lock,
   Moon,
   Music2,
   Sliders,
@@ -21,6 +23,9 @@ import { ABLoopControls } from './ABLoopControls';
 import { SpeedSelector } from './SpeedSelector';
 import { VolumeControl } from './VolumeControl';
 
+const SWIPE_CLOSE_THRESHOLD = 90;
+const SWIPE_TRACK_THRESHOLD = 65;
+
 export const NowPlayingView: React.FC = () => {
   const {
     nowPlayingOpen,
@@ -31,9 +36,18 @@ export const NowPlayingView: React.FC = () => {
     setActiveTab,
     setQueueDrawerOpen,
     setPlaylistModalTrackId,
+    playNext,
+    playPrevious,
+    setCarModeOpen,
+    setTouchLockActive,
+    t,
   } = useApp();
   const { sleepState, setExportModalOpen, setSleepModalOpen, activeFxCount } = useStudio();
   const [showLyrics, setShowLyrics] = useState(false);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDraggingSheet, setIsDraggingSheet] = useState(false);
+
+  const touchStartRef = useRef<{ x: number; y: number; zone: 'header' | 'cover' } | null>(null);
 
   if (!nowPlayingOpen) return null;
 
@@ -50,14 +64,84 @@ export const NowPlayingView: React.FC = () => {
     setActiveTab('studio');
   };
 
+  const handleTouchStart = (e: React.TouchEvent, zone: 'header' | 'cover') => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY, zone };
+    if (zone === 'header') {
+      setIsDraggingSheet(true);
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    const touch = e.touches[0];
+    if (!start || !touch) return;
+
+    const dy = touch.clientY - start.y;
+    const dx = touch.clientX - start.x;
+
+    // Only animate downward pull when vertical gesture dominates
+    if (dy > 0 && Math.abs(dy) > Math.abs(dx)) {
+      setIsDraggingSheet(true);
+      setDragOffsetY(Math.min(dy * 0.85, 220));
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    const touch = e.changedTouches[0];
+    touchStartRef.current = null;
+    setIsDraggingSheet(false);
+
+    if (!start || !touch) {
+      setDragOffsetY(0);
+      return;
+    }
+
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+
+    // Swipe down >= 90px closes Now Playing cleanly
+    if (dy >= SWIPE_CLOSE_THRESHOLD && Math.abs(dy) > Math.abs(dx)) {
+      setDragOffsetY(0);
+      setNowPlayingOpen(false);
+      return;
+    }
+
+    setDragOffsetY(0);
+
+    // Swipe left / right skips track (RTL-aware)
+    if (Math.abs(dx) >= SWIPE_TRACK_THRESHOLD && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      const isRtl = document.documentElement.dir === 'rtl';
+      const swipedLeft = dx < 0;
+      if (isRtl) {
+        if (swipedLeft) {
+          void playPrevious();
+        } else {
+          void playNext();
+        }
+      } else if (swipedLeft) {
+        void playNext();
+      } else {
+        void playPrevious();
+      }
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#050507] text-[#F5F5F7] overflow-y-auto oled-scroll pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+      className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-oled)] text-[var(--text-primary)] overflow-y-auto oled-scroll safe-top safe-bottom"
       role="dialog"
       aria-modal="true"
       aria-label="Now Playing"
+      style={{
+        transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
+        opacity: dragOffsetY > 0 ? Math.max(0.55, 1 - dragOffsetY / 380) : undefined,
+        transition: isDraggingSheet ? 'none' : 'transform 220ms ease-out, opacity 220ms ease-out',
+      }}
     >
-      {/* Dynamic OLED Ambient Glow Backdrop */}
+      {/* Dynamic Ambient Glow Backdrop */}
       <div
         className="pointer-events-none fixed inset-0 opacity-45 transition-all duration-700"
         style={{
@@ -66,13 +150,19 @@ export const NowPlayingView: React.FC = () => {
         }}
       />
 
-      {/* Top Header */}
-      <header className="relative z-10 flex items-center justify-between gap-2 px-4 sm:px-8 py-4 shrink-0">
+      {/* Top Header (supports swipe-down to close & swipe left/right to skip) */}
+      <header
+        className="relative z-10 flex items-center justify-between gap-2 px-4 sm:px-8 py-4 shrink-0"
+        onTouchStart={(e) => handleTouchStart(e, 'header')}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+      >
         <button
           type="button"
           onClick={() => setNowPlayingOpen(false)}
-          aria-label="Close Now Playing"
-          className="p-2 rounded-full bg-white/6 hover:bg-white/12 border border-white/10 text-white transition cursor-pointer shrink-0"
+          aria-label={t('common.close')}
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-[var(--bg-obsidian)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] transition cursor-pointer shrink-0"
         >
           <ChevronDown size={20} />
         </button>
@@ -82,20 +172,20 @@ export const NowPlayingView: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowLyrics((v) => !v)}
-            className={`px-2.5 py-1.5 rounded-full text-[11px] font-semibold border flex items-center gap-1 cursor-pointer transition ${
+            className={`min-h-[36px] px-2.5 py-1.5 rounded-full text-[11px] font-semibold border flex items-center gap-1 cursor-pointer transition ${
               showLyrics
-                ? 'bg-[var(--accent)]/25 border-[var(--accent)]/60 text-white'
-                : 'bg-white/6 border-white/10 text-[#F5F5F7] hover:bg-white/12'
+                ? 'bg-[var(--accent)]/25 border-[var(--accent)]/60 text-[var(--text-primary)]'
+                : 'bg-[var(--bg-obsidian)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
             }`}
           >
             <FileText size={12} />
-            <span>Lyrics</span>
+            <span className="hidden sm:inline">{t('lyrics.title')}</span>
           </button>
 
           <button
             type="button"
             onClick={openStudio}
-            className="px-2.5 py-1.5 rounded-full bg-white/6 hover:bg-white/12 border border-white/10 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer"
+            className="min-h-[36px] px-2.5 py-1.5 rounded-full bg-[var(--bg-obsidian)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
           >
             <Sliders size={12} className="text-[var(--accent)]" />
             <span>FX{activeFxCount > 0 ? ` (${activeFxCount})` : ''}</span>
@@ -104,11 +194,12 @@ export const NowPlayingView: React.FC = () => {
           <button
             type="button"
             onClick={() => setSleepModalOpen(true)}
-            aria-label="Sleep Timer"
-            className={`p-1.5 rounded-full border cursor-pointer ${
+            aria-label={t('sleep.title')}
+            title={t('sleep.title')}
+            className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full border cursor-pointer ${
               sleepState.active
-                ? 'bg-[var(--accent)]/25 border-[var(--accent)]/60 text-white'
-                : 'bg-white/6 border-white/10 text-[#F5F5F7] hover:bg-white/12'
+                ? 'bg-[var(--accent)]/25 border-[var(--accent)]/60 text-[var(--text-primary)]'
+                : 'bg-[var(--bg-obsidian)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
             }`}
           >
             <Moon size={14} />
@@ -117,19 +208,39 @@ export const NowPlayingView: React.FC = () => {
           <button
             type="button"
             onClick={() => setExportModalOpen(true)}
-            aria-label="Export WAV"
-            title="Export WAV with active FX"
-            className="p-1.5 rounded-full bg-white/6 hover:bg-white/12 border border-white/10 text-[#F5F5F7] cursor-pointer"
+            aria-label={t('export.button')}
+            title={t('export.title')}
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full bg-[var(--bg-obsidian)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
           >
             <Download size={14} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCarModeOpen(true)}
+            aria-label={t('player.carMode')}
+            title={t('player.carMode')}
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full bg-[var(--bg-obsidian)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
+          >
+            <Car size={14} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTouchLockActive(true)}
+            aria-label={t('player.touchLock')}
+            title={t('player.touchLock')}
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full bg-[var(--bg-obsidian)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
+          >
+            <Lock size={14} />
           </button>
         </div>
 
         <button
           type="button"
           onClick={openQueue}
-          aria-label="Open queue"
-          className="p-2 rounded-full bg-white/6 hover:bg-white/12 border border-white/10 text-white transition cursor-pointer shrink-0"
+          aria-label={t('nav.queue')}
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-[var(--bg-obsidian)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] transition cursor-pointer shrink-0"
         >
           <ListMusic size={18} />
         </button>
@@ -138,8 +249,14 @@ export const NowPlayingView: React.FC = () => {
       {/* Main Content */}
       <main className="relative z-10 flex-1 flex items-center justify-center px-5 sm:px-10 pb-10 pt-2">
         <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-14 items-center">
-          {/* Left: Cover Art OR Synced LRC Lyrics */}
-          <div className="flex flex-col items-center w-full">
+          {/* Left: Cover Art (swipe left/right to skip, swipe down to close) OR Synced LRC Lyrics */}
+          <div
+            className="flex flex-col items-center w-full"
+            onTouchStart={showLyrics ? undefined : (e) => handleTouchStart(e, 'cover')}
+            onTouchMove={showLyrics ? undefined : handleTouchMove}
+            onTouchEnd={showLyrics ? undefined : handleTouchEnd}
+            onTouchCancel={showLyrics ? undefined : handleTouchEnd}
+          >
             {showLyrics ? (
               <div className="w-full max-w-[440px]">
                 <LyricsOverlay />
@@ -162,7 +279,7 @@ export const NowPlayingView: React.FC = () => {
                     iconSize={64}
                   />
                 ) : (
-                  <div className="w-full h-full rounded-[23px] bg-[#0E0E12] flex flex-col items-center justify-center gap-3 text-[#5C5C66]">
+                  <div className="w-full h-full rounded-[23px] bg-[var(--bg-obsidian)] flex flex-col items-center justify-center gap-3 text-[var(--text-muted)]">
                     <Music2 size={56} />
                     <span className="text-sm">No track loaded</span>
                   </div>
@@ -179,18 +296,18 @@ export const NowPlayingView: React.FC = () => {
                   <>
                     <BidiText
                       as="h2"
-                      className="text-2xl sm:text-3xl font-bold tracking-tight text-white truncate"
+                      className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)] truncate"
                     >
                       {currentTrack.title}
                     </BidiText>
                     <BidiText
                       as="p"
-                      className="text-base text-[#8E8E98] truncate mt-1"
+                      className="text-base text-[var(--text-secondary)] truncate mt-1"
                     >
                       {currentTrack.artist}
                     </BidiText>
-                    <div className="mt-2 inline-flex items-center gap-2 text-[11px] uppercase tracking-wider text-[#8E8E98]">
-                      <span className="px-2 py-0.5 rounded bg-white/8 border border-white/10 text-white/85">
+                    <div className="mt-2 inline-flex items-center gap-2 text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
                         {currentTrack.format}
                       </span>
                       <span>Local Offline</span>
@@ -198,8 +315,10 @@ export const NowPlayingView: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <h2 className="text-2xl font-bold text-white/70">Auralis Studio</h2>
-                    <p className="text-sm text-[#8E8E98] mt-1">
+                    <h2 className="text-2xl font-bold text-[var(--text-primary)]/80">
+                      Auralis Studio
+                    </h2>
+                    <p className="text-sm text-[var(--text-secondary)] mt-1">
                       Import local audio files to start playback.
                     </p>
                   </>
@@ -210,16 +329,16 @@ export const NowPlayingView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setPlaylistModalTrackId(currentTrack.id)}
-                  aria-label="Add to playlist"
-                  title="Add to playlist"
-                  className="p-2.5 rounded-xl bg-white/6 hover:bg-white/12 border border-white/10 text-[#F5F5F7] transition cursor-pointer shrink-0"
+                  aria-label={t('library.addToPlaylist')}
+                  title={t('library.addToPlaylist')}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-[var(--bg-obsidian)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] transition cursor-pointer shrink-0"
                 >
                   <ListPlus size={18} />
                 </button>
               )}
             </div>
 
-            <div className="h-20 sm:h-24 w-full rounded-2xl bg-[#0E0E12]/75 border border-white/8 px-3 py-2.5 backdrop-blur">
+            <div className="h-20 sm:h-24 w-full rounded-2xl bg-[var(--bg-obsidian)]/80 border border-[var(--border-subtle)] px-3 py-2.5 backdrop-blur">
               <VisualizerCanvas variant="full" />
             </div>
 
@@ -232,13 +351,13 @@ export const NowPlayingView: React.FC = () => {
             <SeekBar showTimes />
             <TransportControls size="large" />
 
-            <div className="rounded-2xl bg-[#0E0E12]/85 border border-white/8 p-4 space-y-4">
+            <div className="rounded-2xl bg-[var(--bg-obsidian)]/85 border border-[var(--border-subtle)] p-4 space-y-4">
               <ABLoopControls />
-              <div className="border-t border-white/8 pt-3.5">
+              <div className="border-t border-[var(--border-subtle)] pt-3.5">
                 <SpeedSelector />
               </div>
-              <div className="border-t border-white/8 pt-3 flex items-center justify-between gap-4">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8E8E98]">
+              <div className="border-t border-[var(--border-subtle)] pt-3 flex items-center justify-between gap-4">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                   Volume
                 </span>
                 <VolumeControl />

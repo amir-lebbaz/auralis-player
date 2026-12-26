@@ -1,18 +1,63 @@
 @import "tailwindcss";
 
 :root {
-  --bg-oled: #050507;
-  --bg-obsidian: #0E0E12;
-  --bg-elevated: #15151B;
+  /* Default theme: Dark Slate (anti-glare OLED-friendly) */
+  --bg-oled: #0F172A;
+  --bg-obsidian: #1E293B;
+  --bg-elevated: #283548;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.24);
+  --text-primary: #F1F5F9;
+  --text-secondary: #94A3B8;
+  --text-muted: #64748B;
+
+  /* Default accent: Aqua Blue */
+  --accent: #00E5FF;
+  --accent-rgb: 0, 229, 255;
+
+  /* Safe-area insets */
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+
+/* True OLED Black theme override */
+[data-theme="oled-black"] {
+  --bg-oled: #000000;
+  --bg-obsidian: #0A0A0D;
+  --bg-elevated: #141418;
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.14);
   --text-primary: #F5F5F7;
   --text-secondary: #8E8E98;
   --text-muted: #5C5C66;
+}
 
-  /* Dynamic accent extracted from active track's cover art (default: OLED Aqua Blue) */
+/* Accent color themes */
+[data-accent="aqua"] {
   --accent: #00E5FF;
   --accent-rgb: 0, 229, 255;
+}
+
+[data-accent="emerald"] {
+  --accent: #10B981;
+  --accent-rgb: 16, 185, 129;
+}
+
+[data-accent="amber"] {
+  --accent: #F59E0B;
+  --accent-rgb: 245, 158, 11;
+}
+
+[data-accent="neon-pink"] {
+  --accent: #EC4899;
+  --accent-rgb: 236, 72, 153;
+}
+
+[data-accent="monochrome"] {
+  --accent: #E2E8F0;
+  --accent-rgb: 226, 232, 240;
 }
 
 @layer base {
@@ -35,6 +80,24 @@
   * {
     box-sizing: border-box;
   }
+}
+
+.safe-top {
+  padding-top: var(--sat);
+}
+
+.safe-bottom {
+  padding-bottom: var(--sab);
+}
+
+.safe-x {
+  padding-left: var(--sal);
+  padding-right: var(--sar);
+}
+
+.touch-target {
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .bidi-text {

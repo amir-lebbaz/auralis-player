@@ -7,24 +7,31 @@ import {
   ListMusic,
   PanelLeftClose,
   PanelLeftOpen,
+  Settings,
   Sliders,
   Upload,
 } from 'lucide-react';
 import { useApp } from '../../state/AppContext';
 import { useStudio } from '../../state/StudioContext';
 import type { NavTab } from '../../types/library';
+import type { TranslationKey } from '../../i18n';
 
 interface SidebarProps {
   onPickFiles: () => void;
   onPickFolder: () => void;
 }
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ size?: number; className?: string }> }> = [
-  { id: 'library', label: 'Library', icon: Library },
-  { id: 'playlists', label: 'Playlists', icon: Disc3 },
-  { id: 'queue', label: 'Queue', icon: ListMusic },
-  { id: 'studio', label: 'Studio FX', icon: Sliders },
-  { id: 'insights', label: 'Insights', icon: BarChart3 },
+const NAV_ITEMS: Array<{
+  id: NavTab;
+  labelKey: TranslationKey;
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+}> = [
+  { id: 'library', labelKey: 'nav.library', icon: Library },
+  { id: 'playlists', labelKey: 'nav.playlists', icon: Disc3 },
+  { id: 'queue', labelKey: 'nav.queue', icon: ListMusic },
+  { id: 'studio', labelKey: 'nav.studio', icon: Sliders },
+  { id: 'insights', labelKey: 'nav.insights', icon: BarChart3 },
+  { id: 'settings', labelKey: 'nav.settings', icon: Settings },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({ onPickFiles, onPickFolder }) => {
@@ -37,6 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onPickFiles, onPickFolder }) =
     tracks,
     playlists,
     queueTracks,
+    t,
   } = useApp();
   const { activeFxCount, dsp } = useStudio();
 
@@ -44,22 +52,26 @@ export const Sidebar: React.FC<SidebarProps> = ({ onPickFiles, onPickFolder }) =
     if (id === 'library') return tracks.length;
     if (id === 'playlists') return playlists.length;
     if (id === 'queue') return queueTracks.length;
-    if (id === 'studio') return dsp.masterBypass ? 'OFF' : activeFxCount > 0 ? activeFxCount : null;
+    if (id === 'studio') return dsp.masterBypass ? t('common.off') : activeFxCount > 0 ? activeFxCount : null;
     return null;
   };
 
   return (
     <aside
-      className={`hidden lg:flex flex-col bg-[#0E0E12] border-r border-white/8 shrink-0 transition-[width] duration-200 select-none ${
+      className={`hidden lg:flex flex-col bg-[var(--bg-obsidian)] border-e border-[var(--border-subtle)] shrink-0 transition-[width] duration-200 select-none ${
         sidebarCollapsed ? 'w-[72px]' : 'w-[244px]'
       }`}
     >
       {/* Brand + Collapse */}
-      <div className={`flex items-center ${sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'} h-16 border-b border-white/8`}>
+      <div
+        className={`flex items-center ${
+          sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
+        } h-16 border-b border-[var(--border-subtle)]`}
+      >
         {!sidebarCollapsed && (
           <div className="flex items-center gap-2.5 min-w-0">
             <div
-              className="w-8 h-8 rounded-xl flex items-center justify-center border border-white/15 shrink-0"
+              className="w-8 h-8 rounded-xl flex items-center justify-center border border-[var(--border-strong)] shrink-0"
               style={{
                 background:
                   'radial-gradient(circle at 30% 25%, rgba(var(--accent-rgb), 0.9), #13131A 78%)',
@@ -68,8 +80,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ onPickFiles, onPickFolder }) =
               <Disc3 size={17} className="text-white" />
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-bold tracking-tight text-white truncate">Auralis</div>
-              <div className="text-[10px] uppercase tracking-[0.16em] text-[#5C5C66]">
+              <div className="text-sm font-bold tracking-tight text-[var(--text-primary)] truncate">
+                Auralis
+              </div>
+              <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--text-muted)]">
                 Studio Offline
               </div>
             </div>
@@ -79,9 +93,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ onPickFiles, onPickFolder }) =
         <button
           type="button"
           onClick={toggleSidebar}
-          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          className="p-1.5 rounded-lg text-[#8E8E98] hover:text-white hover:bg-white/6 transition cursor-pointer"
+          aria-label={sidebarCollapsed ? t('nav.expand') : t('nav.collapse')}
+          title={sidebarCollapsed ? t('nav.expand') : t('nav.collapse')}
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/6 transition cursor-pointer"
         >
           {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
         </button>
@@ -89,9 +103,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ onPickFiles, onPickFolder }) =
 
       {/* Navigation */}
       <nav className="flex-1 p-3 space-y-1">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+        {NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => {
           const active = activeTab === id;
           const badge = badgeForTab(id);
+          const label = t(labelKey);
           return (
             <button
               key={id}
@@ -101,12 +116,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ onPickFiles, onPickFolder }) =
                 if (id !== 'playlists') setSelectedPlaylistId(null);
               }}
               title={label}
-              className={`w-full flex items-center ${
+              className={`w-full min-h-[44px] flex items-center ${
                 sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
               } py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
                 active
-                  ? 'bg-[var(--accent)]/15 text-white border border-[var(--accent)]/30'
-                  : 'text-[#8E8E98] hover:text-white hover:bg-white/5 border border-transparent'
+                  ? 'bg-[var(--accent)]/15 text-[var(--text-primary)] border border-[var(--accent)]/30'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/5 border border-transparent'
               }`}
             >
               <span className="flex items-center gap-3 min-w-0">
@@ -120,8 +135,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onPickFiles, onPickFolder }) =
                 <span
                   className={`text-[11px] tabular-nums ${
                     id === 'studio' && activeFxCount > 0 && !dsp.masterBypass
-                      ? 'px-1.5 py-0.5 rounded bg-[var(--accent)]/25 text-white font-semibold'
-                      : 'text-[#5C5C66]'
+                      ? 'px-1.5 py-0.5 rounded bg-[var(--accent)]/25 text-[var(--text-primary)] font-semibold'
+                      : 'text-[var(--text-muted)]'
                   }`}
                 >
                   {badge}
@@ -133,24 +148,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ onPickFiles, onPickFolder }) =
       </nav>
 
       {/* Import Controls */}
-      <div className="p-3 border-t border-white/8 space-y-2">
+      <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
         <button
           type="button"
           onClick={onPickFiles}
-          title="Import audio files"
-          className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-white text-[#050507] text-xs font-semibold hover:bg-white/90 active:scale-[0.99] transition cursor-pointer ${
+          title={t('library.importFiles')}
+          className={`w-full min-h-[44px] flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[var(--text-primary)] text-[var(--bg-oled)] text-xs font-semibold hover:opacity-90 active:scale-[0.99] transition cursor-pointer ${
             sidebarCollapsed ? 'px-0' : 'px-3'
           }`}
         >
           <Upload size={15} />
-          {!sidebarCollapsed && <span>Import Audio</span>}
+          {!sidebarCollapsed && <span>{t('library.importFiles')}</span>}
         </button>
 
         {!sidebarCollapsed && (
           <button
             type="button"
             onClick={onPickFolder}
-            className="w-full flex items-center justify-center gap-2 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[#F5F5F7] text-xs font-medium transition cursor-pointer"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 py-2 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-medium transition cursor-pointer"
           >
             <FolderPlus size={14} />
             <span>Import Folder</span>

@@ -19,3 +19,13 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep NavSound Capacitor plugins and foreground playback components
+-keep @com.getcapacitor.annotation.CapacitorPlugin class com.navsound.studio.** { *; }
+-keepclassmembers class com.navsound.studio.** {
+    @com.getcapacitor.PluginMethod public *;
+    @com.getcapacitor.annotation.PermissionCallback public *;
+}
+-keep class com.navsound.studio.MediaPlaybackService { *; }
+-keep class com.navsound.studio.AudioDeviceReceiver { *; }
+-keep class com.navsound.studio.widget.AuralisWidgetProvider { *; }

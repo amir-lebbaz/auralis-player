@@ -12,33 +12,33 @@ export const SearchSortBar: React.FC<SearchSortBarProps> = ({
   onPickFiles,
   onPickFolder,
 }) => {
-  const { searchQuery, setSearchQuery, sortBy, setSortBy } = useApp();
+  const { searchQuery, setSearchQuery, sortBy, setSortBy, t } = useApp();
 
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-5">
+    <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-4">
       {/* Search */}
       <div className="relative flex-1 min-w-0">
         <Search
           size={15}
-          className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#5C5C66]"
+          className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
         />
         <input
           type="text"
           dir="auto"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search title, artist, album (English / العربية)..."
-          aria-label="Search local library"
-          className="w-full h-10 pl-10 pr-9 rounded-xl bg-[#0E0E12] border border-white/10 text-sm text-[#F5F5F7] placeholder:text-[#5C5C66] focus:outline-none focus:border-[var(--accent)]/60 transition bidi-text"
+          placeholder={t('library.searchPlaceholder')}
+          aria-label={t('common.search')}
+          className="w-full min-h-[44px] h-11 ps-10 pe-10 rounded-xl bg-[var(--bg-obsidian)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]/60 transition bidi-text"
         />
         {searchQuery && (
           <button
             type="button"
             onClick={() => setSearchQuery('')}
-            aria-label="Clear search"
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#8E8E98] hover:text-white cursor-pointer"
+            aria-label={t('common.clear')}
+            className="absolute end-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <X size={14} />
+            <X size={15} />
           </button>
         )}
       </div>
@@ -48,38 +48,38 @@ export const SearchSortBar: React.FC<SearchSortBarProps> = ({
         <div className="relative flex items-center flex-1 sm:flex-initial">
           <ArrowUpDown
             size={13}
-            className="pointer-events-none absolute left-3 text-[#8E8E98]"
+            className="pointer-events-none absolute start-3 text-[var(--text-secondary)]"
           />
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortOption)}
-            aria-label="Sort tracks"
-            className="w-full sm:w-auto h-10 pl-8 pr-3 rounded-xl bg-[#0E0E12] border border-white/10 text-xs font-medium text-[#F5F5F7] focus:outline-none focus:border-[var(--accent)]/60 cursor-pointer"
+            aria-label={t('library.sort.title')}
+            className="w-full sm:w-auto min-h-[44px] h-11 ps-8 pe-3 rounded-xl bg-[var(--bg-obsidian)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]/60 cursor-pointer"
           >
-            <option value="dateAdded">Recently Added</option>
-            <option value="title">Title (A–Z)</option>
-            <option value="artist">Artist (A–Z)</option>
-            <option value="duration">Duration</option>
+            <option value="dateAdded">{t('library.sort.dateAdded')}</option>
+            <option value="title">{t('library.sort.title')} (A–Z)</option>
+            <option value="artist">{t('library.sort.artist')} (A–Z)</option>
+            <option value="duration">{t('library.sort.duration')}</option>
           </select>
         </div>
 
         <button
           type="button"
           onClick={onPickFiles}
-          aria-label="Import files"
-          title="Import audio files"
-          className="h-10 px-3 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-white text-xs font-medium flex items-center gap-1.5 transition cursor-pointer lg:hidden"
+          aria-label={t('library.importFiles')}
+          title={t('library.importFiles')}
+          className="min-h-[44px] h-11 px-3 rounded-xl bg-[var(--bg-elevated)] hover:brightness-110 border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-medium flex items-center gap-1.5 transition cursor-pointer lg:hidden"
         >
           <Upload size={14} />
-          <span>Import</span>
+          <span>{t('common.import')}</span>
         </button>
 
         <button
           type="button"
           onClick={onPickFolder}
-          aria-label="Import folder"
-          title="Import folder"
-          className="h-10 px-2.5 rounded-xl bg-white/6 hover:bg-white/12 border border-white/10 text-[#F5F5F7] flex items-center justify-center transition cursor-pointer lg:hidden"
+          aria-label={t('library.folders')}
+          title={t('library.folders')}
+          className="min-h-[44px] min-w-[44px] h-11 px-2.5 rounded-xl bg-[var(--bg-obsidian)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] flex items-center justify-center transition cursor-pointer lg:hidden"
         >
           <FolderPlus size={15} />
         </button>

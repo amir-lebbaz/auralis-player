@@ -3,15 +3,33 @@ import type {
   AudioBlobRecord,
   CoverBlobRecord,
   Playlist,
+  QueueState,
+  ScanSettings,
   Track,
 } from '../types/library';
 
 export const DB_NAME = 'pulse_oled_audio_db';
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 interface SettingRecord {
   key: string;
   value: unknown;
+}
+
+export interface ScanSettingsRecord {
+  key: string;
+  value: ScanSettings;
+}
+
+export interface QueueStateRecord {
+  key: string;
+  value: QueueState;
+}
+
+export interface ResumePositionRecord {
+  trackId: string;
+  positionSec: number;
+  updatedAt: number;
 }
 
 export interface LyricsRecord {
@@ -72,6 +90,18 @@ export interface AuralisDBSchema extends DBSchema {
       by_startedAt: number;
     };
   };
+  scanSettings: {
+    key: string;
+    value: ScanSettingsRecord;
+  };
+  queueState: {
+    key: string;
+    value: QueueStateRecord;
+  };
+  resumePositions: {
+    key: string;
+    value: ResumePositionRecord;
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<AuralisDBSchema>> | null = null;
@@ -116,6 +146,21 @@ export function getDatabase(): Promise<IDBPDatabase<AuralisDBSchema>> {
             const historyStore = db.createObjectStore('playHistory', { keyPath: 'id' });
             historyStore.createIndex('by_trackId', 'trackId');
             historyStore.createIndex('by_startedAt', 'startedAt');
+          }
+        }
+
+        // v3 stores (Milestone 1): Scan settings, persistent queue, resume positions
+        if (oldVersion < 3) {
+          if (!db.objectStoreNames.contains('scanSettings')) {
+            db.createObjectStore('scanSettings', { keyPath: 'key' });
+          }
+
+          if (!db.objectStoreNames.contains('queueState')) {
+            db.createObjectStore('queueState', { keyPath: 'key' });
+          }
+
+          if (!db.objectStoreNames.contains('resumePositions')) {
+            db.createObjectStore('resumePositions', { keyPath: 'trackId' });
           }
         }
       },

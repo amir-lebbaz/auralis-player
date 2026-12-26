@@ -79,3 +79,28 @@ export async function deleteTrack(track: Track): Promise<void> {
   }
   await tx.done;
 }
+
+export async function cleanupOrphanCoverBlobs(): Promise<number> {
+  const db = await getDatabase();
+  const tx = db.transaction(['tracks', 'coverBlobs'], 'readwrite');
+  const tracks = await tx.objectStore('tracks').getAll();
+  const referenced = new Set<string>();
+  for (const track of tracks) {
+    if (track.coverId) referenced.add(track.coverId);
+  }
+
+  const coverStore = tx.objectStore('coverBlobs');
+  const coverKeys = await coverStore.getAllKeys();
+  let removedCount = 0;
+
+  for (const coverId of coverKeys) {
+    if (!referenced.has(coverId)) {
+      await coverStore.delete(coverId);
+      objectUrlManager.revokeKey('covers', coverId);
+      removedCount += 1;
+    }
+  }
+
+  await tx.done;
+  return removedCount;
+}

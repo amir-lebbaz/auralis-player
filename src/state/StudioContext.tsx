@@ -65,6 +65,8 @@ interface StudioContextValue {
   applyEQPreset: (presetId: string) => void;
   saveCustomEQPreset: (name: string) => void;
   deleteCustomEQPreset: (id: string) => void;
+  loadCustomReverbIR: (file: File) => Promise<boolean>;
+  clearCustomReverbIR: () => void;
 
   // Ambient actions
   updateAmbient: (patch: Partial<AmbientSettings>) => void;
@@ -268,6 +270,33 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setDsp((prev) => (prev.eqPresetId === id ? { ...prev, eqPresetId: 'custom' } : prev));
   }, []);
 
+  const loadCustomReverbIR = useCallback(async (file: File): Promise<boolean> => {
+    try {
+      await audioEngine.resumeContext();
+      const buffer = await file.arrayBuffer();
+      const ok = await studioDSPController.loadCustomReverbIR(buffer, file.name);
+      if (ok) {
+        setDsp((prev) => ({
+          ...prev,
+          reverbEnabled: true,
+          customIrName: file.name,
+        }));
+      }
+      return ok;
+    } catch (err) {
+      console.error('Failed to load custom reverb IR:', err);
+      return false;
+    }
+  }, []);
+
+  const clearCustomReverbIR = useCallback(() => {
+    studioDSPController.clearCustomReverbIR();
+    setDsp((prev) => ({
+      ...prev,
+      customIrName: null,
+    }));
+  }, []);
+
   const updateAmbient = useCallback((patch: Partial<AmbientSettings>) => {
     setAmbient((prev) => ({ ...prev, ...patch }));
     void audioEngine.resumeContext();
@@ -277,13 +306,18 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     await audioEngine.resumeContext();
     setAmbient((prev) => {
       const nextSolo = !prev.playSolo;
-      // Ensure at least gentle rain plays if user taps solo with all sliders at 0
+      // Ensure at least gentle rain plays if user taps solo with all 10 layers at 0
       const allZero =
         prev.rain <= 0.01 &&
         prev.brownNoise <= 0.01 &&
         prev.pinkNoise <= 0.01 &&
         prev.fireplace <= 0.01 &&
-        prev.wind <= 0.01;
+        prev.wind <= 0.01 &&
+        (prev.cafe ?? 0) <= 0.01 &&
+        (prev.ocean ?? 0) <= 0.01 &&
+        (prev.train ?? 0) <= 0.01 &&
+        (prev.library ?? 0) <= 0.01 &&
+        (prev.night ?? 0) <= 0.01;
       return {
         ...prev,
         playSolo: nextSolo,
@@ -306,12 +340,15 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (dsp.masterBypass) return 0;
     let count = 0;
     if (Math.abs(dsp.playbackRate - 1.0) > 0.01) count++;
+    if (Math.abs(dsp.pitchSemitones ?? 0) > 0.01) count++;
     if (dsp.reverbEnabled) count++;
     if (dsp.eqEnabled && dsp.eqGains.some((g) => Math.abs(g) > 0.1)) count++;
     if (dsp.bassBoostDb > 0.1) count++;
     if (Math.abs(dsp.stereoWidth - 1.0) > 0.05) count++;
     if (dsp.spatial8DEnabled) count++;
     if (dsp.vocalReducerEnabled) count++;
+    if (dsp.replayGainEnabled) count++;
+    if (dsp.nightModeEnabled) count++;
     return count;
   }, [dsp]);
 
@@ -328,6 +365,8 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     applyEQPreset,
     saveCustomEQPreset,
     deleteCustomEQPreset,
+    loadCustomReverbIR,
+    clearCustomReverbIR,
     updateAmbient,
     toggleAmbientSolo,
     updateIsolation,

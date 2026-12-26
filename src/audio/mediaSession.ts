@@ -22,6 +22,16 @@ export function bindMediaSessionHandlers(cbs: MediaSessionCallbacks): void {
         audioEngine.seek(details.seekTime);
       }
     });
+    ms.setActionHandler('seekforward', (details) => {
+      const offset = typeof details.seekOffset === 'number' ? details.seekOffset : 10;
+      const snap = audioEngine.getSnapshot();
+      audioEngine.seek(snap.currentTime + offset);
+    });
+    ms.setActionHandler('seekbackward', (details) => {
+      const offset = typeof details.seekOffset === 'number' ? details.seekOffset : 10;
+      const snap = audioEngine.getSnapshot();
+      audioEngine.seek(Math.max(0, snap.currentTime - offset));
+    });
   } catch {
     // Some browsers/WebViews ignore unsupported action handlers
   }

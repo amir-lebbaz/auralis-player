@@ -48,6 +48,10 @@ export interface DSPSettings {
   vocalReducerEnabled: boolean;
   vocalReducerIntensity: number; // 0 to 1
   crossfadeSec: number; // 0 to 8
+  pitchSemitones: number; // -12 to 12
+  replayGainEnabled: boolean;
+  nightModeEnabled: boolean;
+  customIrName: string | null;
 }
 
 export const DEFAULT_DSP_SETTINGS: DSPSettings = {
@@ -70,6 +74,10 @@ export const DEFAULT_DSP_SETTINGS: DSPSettings = {
   vocalReducerEnabled: false,
   vocalReducerIntensity: 0.8,
   crossfadeSec: 0,
+  pitchSemitones: 0,
+  replayGainEnabled: false,
+  nightModeEnabled: false,
+  customIrName: null,
 };
 
 export interface AmbientSettings {
@@ -81,6 +89,11 @@ export interface AmbientSettings {
   pinkNoise: number;
   fireplace: number;
   wind: number;
+  cafe: number;
+  ocean: number;
+  train: number;
+  library: number;
+  night: number;
 }
 
 export const DEFAULT_AMBIENT_SETTINGS: AmbientSettings = {
@@ -92,6 +105,11 @@ export const DEFAULT_AMBIENT_SETTINGS: AmbientSettings = {
   pinkNoise: 0,
   fireplace: 0,
   wind: 0,
+  cafe: 0,
+  ocean: 0,
+  train: 0,
+  library: 0,
+  night: 0,
 };
 
 export type IsolationMode = 'off' | 'adaptive' | 'manual';

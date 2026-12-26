@@ -3,7 +3,8 @@ import type { ReverbPreset } from '../../types/studio';
 import { generateImpulseResponse } from './impulseResponse';
 
 /**
- * Algorithmic Convolution Reverb driven by procedurally generated stereo IRs.
+ * Algorithmic Convolution Reverb driven by procedurally generated stereo IRs
+ * or optional user-imported custom .wav Impulse Responses.
  */
 export class ReverbModule implements IDSPModule {
   readonly id = 'convolution-reverb';
@@ -23,6 +24,8 @@ export class ReverbModule implements IDSPModule {
   private decay = 2.6;
   private bypassed = false;
   private lastIrKey = '';
+  private customIrBuffer: AudioBuffer | null = null;
+  private customIrName: string | null = null;
 
   get input(): AudioNode {
     return this._input!;
@@ -32,6 +35,10 @@ export class ReverbModule implements IDSPModule {
     return this._output!;
   }
 
+  getCustomIrName(): string | null {
+    return this.customIrName;
+  }
+
   connect(context: AudioContext): void {
     this.ctx = context;
     const input = context.createGain();
@@ -39,6 +46,10 @@ export class ReverbModule implements IDSPModule {
     const dryGain = context.createGain();
     const wetGain = context.createGain();
     const convolver = context.createConvolver();
+
+    // Initialize gains cleanly to avoid connect-time transient clicks
+    dryGain.gain.value = 1;
+    wetGain.gain.value = 0;
 
     input.connect(dryGain);
     dryGain.connect(output);
@@ -71,8 +82,46 @@ export class ReverbModule implements IDSPModule {
     this.applyParams();
   }
 
+  async loadCustomIR(arrayBuffer: ArrayBuffer, name: string): Promise<boolean> {
+    if (!this.ctx || !this.convolver) return false;
+    try {
+      const cloned = arrayBuffer.slice(0);
+      const decoded = await this.ctx.decodeAudioData(cloned);
+      if (decoded.length === 0) return false;
+
+      // Softly fade wet gain during buffer swap to avoid clicks
+      const now = this.ctx.currentTime;
+      if (this.wetGain) {
+        this.wetGain.gain.setTargetAtTime(0, now, 0.015);
+      }
+
+      this.customIrBuffer = decoded;
+      this.customIrName = name;
+      this.lastIrKey = `custom:${name}`;
+      this.convolver.buffer = decoded;
+      this.applyParams();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  clearCustomIR(): void {
+    this.customIrBuffer = null;
+    this.customIrName = null;
+    this.lastIrKey = '';
+    this.refreshImpulse();
+    this.applyParams();
+  }
+
   private refreshImpulse(): void {
     if (!this.ctx || !this.convolver) return;
+    if (this.customIrBuffer) {
+      if (this.convolver.buffer !== this.customIrBuffer) {
+        this.convolver.buffer = this.customIrBuffer;
+      }
+      return;
+    }
     const key = `${this.preset}:${this.decay.toFixed(1)}`;
     if (key === this.lastIrKey) return;
     this.lastIrKey = key;
@@ -84,8 +133,8 @@ export class ReverbModule implements IDSPModule {
     const now = this.ctx.currentTime;
     const wet = this.active && !this.bypassed ? this.mix : 0;
     const dry = 1 - wet * 0.45;
-    this.dryGain.gain.setTargetAtTime(dry, now, 0.03);
-    this.wetGain.gain.setTargetAtTime(wet, now, 0.03);
+    this.dryGain.gain.setTargetAtTime(dry, now, 0.035);
+    this.wetGain.gain.setTargetAtTime(wet, now, 0.035);
   }
 
   disconnect(): void {
@@ -104,6 +153,8 @@ export class ReverbModule implements IDSPModule {
     this.dryGain = null;
     this.wetGain = null;
     this.convolver = null;
+    this.customIrBuffer = null;
+    this.customIrName = null;
     this.ctx = null;
     this.lastIrKey = '';
   }

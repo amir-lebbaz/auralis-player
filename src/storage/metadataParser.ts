@@ -7,6 +7,7 @@ import {
 } from '../types/library';
 import { extractAccentColor, getAccentFromSeed } from '../audio/colorExtractor';
 import { generateId } from '../utils/format';
+import { compressCoverToWebP } from './coverArt';
 
 export interface ParsedAudioImport {
   track: Track;
@@ -108,14 +109,15 @@ export async function parseAudioFile(file: File): Promise<ParsedAudioImport> {
 
     const picture = metadata.common.picture?.[0];
     if (picture && picture.data && picture.data.byteLength > 0) {
-      const mimeType = picture.format || 'image/jpeg';
+      const originalMimeType = picture.format || 'image/jpeg';
       const bytes = new Uint8Array(picture.data);
-      const coverBlob = new Blob([bytes], { type: mimeType });
-      accentColor = await extractAccentColor(coverBlob, fallbackAccent);
+      const rawCoverBlob = new Blob([bytes], { type: originalMimeType });
+      accentColor = await extractAccentColor(rawCoverBlob, fallbackAccent);
+      const compressedBlob = await compressCoverToWebP(rawCoverBlob, 256, 0.82);
       coverRecord = {
         id: generateId(),
-        blob: coverBlob,
-        mimeType,
+        blob: compressedBlob,
+        mimeType: compressedBlob.type || originalMimeType,
         accentColor,
       };
     }

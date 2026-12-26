@@ -34,6 +34,8 @@ export class VocalReducerModule implements IDSPModule {
     const output = context.createGain();
     const dryGain = context.createGain();
     const wetGain = context.createGain();
+    dryGain.gain.value = 1;
+    wetGain.gain.value = 0;
 
     // Bass preservation path (< 180 Hz stays untouched and centered)
     const bassFilter = context.createBiquadFilter();
@@ -108,8 +110,8 @@ export class VocalReducerModule implements IDSPModule {
     const now = this.ctx.currentTime;
     const wetAmount = this.active && !this.bypassed ? this.intensity : 0;
     const dryAmount = 1 - wetAmount;
-    this.dryGain.gain.setTargetAtTime(dryAmount, now, 0.025);
-    this.wetGain.gain.setTargetAtTime(wetAmount, now, 0.025);
+    this.dryGain.gain.setTargetAtTime(dryAmount, now, 0.035);
+    this.wetGain.gain.setTargetAtTime(wetAmount, now, 0.035);
   }
 
   disconnect(): void {
