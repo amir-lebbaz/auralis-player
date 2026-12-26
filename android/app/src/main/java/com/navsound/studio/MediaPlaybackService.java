@@ -195,6 +195,10 @@ public class MediaPlaybackService extends Service {
         double nextPosition = intent.getDoubleExtra(EXTRA_POSITION_SEC, positionSec);
         double nextDuration = intent.getDoubleExtra(EXTRA_DURATION_SEC, durationSec);
 
+        boolean trackChanged =
+                (title != null && !title.isEmpty() && !title.equals(currentTitle))
+                || (artist != null && !artist.equals(currentArtist));
+
         if (title != null && !title.isEmpty()) {
             currentTitle = title;
         }
@@ -202,9 +206,12 @@ public class MediaPlaybackService extends Service {
         currentAlbum = album != null ? album : "";
         positionSec = Math.max(0.0, nextPosition);
         durationSec = Math.max(0.0, nextDuration);
-        updateCoverBitmapIfChanged(coverPath);
+        if (trackChanged) {
+            updateCoverBitmapIfChanged(coverPath);
+        }
 
         boolean wasPlaying = isPlaying;
+        boolean playChanged = (wasPlaying != nextPlaying);
         isPlaying = nextPlaying;
 
         if (isPlaying && !wasPlaying) {
@@ -213,22 +220,26 @@ public class MediaPlaybackService extends Service {
             releaseWakeLock();
         }
 
-        updateMediaSession();
-        Notification notification = buildNotification();
+        updateMediaSession(trackChanged);
 
-        if (isPlaying) {
-            promoteToForeground(notification);
-        } else if (isInForeground) {
-            stopForeground(STOP_FOREGROUND_DETACH);
-            isInForeground = false;
-            if (notificationManager != null) {
+        // Only rebuild notification, promote foreground, and update home-screen widget
+        // when track or play/pause state actually changes (eliminates Binder IPC & UI lag!).
+        if (trackChanged || playChanged) {
+            Notification notification = buildNotification();
+            if (isPlaying) {
+                promoteToForeground(notification);
+            } else if (isInForeground) {
+                stopForeground(STOP_FOREGROUND_DETACH);
+                isInForeground = false;
+                if (notificationManager != null) {
+                    notificationManager.notify(NOTIF_ID, notification);
+                }
+            } else if (notificationManager != null) {
                 notificationManager.notify(NOTIF_ID, notification);
             }
-        } else if (notificationManager != null) {
-            notificationManager.notify(NOTIF_ID, notification);
-        }
 
-        AuralisWidgetProvider.updateAll(this, currentTitle, currentArtist, currentCoverPath, isPlaying);
+            AuralisWidgetProvider.updateAll(this, currentTitle, currentArtist, currentCoverPath, isPlaying);
+        }
     }
 
     private void handleStop() {
@@ -329,7 +340,7 @@ public class MediaPlaybackService extends Service {
         mediaSession.setActive(true);
     }
 
-    private void updateMediaSession() {
+    private void updateMediaSession(boolean includeMetadata) {
         if (mediaSession == null) {
             return;
         }
@@ -337,17 +348,19 @@ public class MediaPlaybackService extends Service {
         long posMs = Math.round(positionSec * 1000.0);
         long durMs = Math.round(durationSec * 1000.0);
 
-        MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentArtist)
-                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, currentAlbum)
-                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durMs);
+        if (includeMetadata) {
+            MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentArtist)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, currentAlbum)
+                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durMs);
 
-        if (cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled()) {
-            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, cachedCoverBitmap);
+            if (cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled()) {
+                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, cachedCoverBitmap);
+            }
+
+            mediaSession.setMetadata(metaBuilder.build());
         }
-
-        mediaSession.setMetadata(metaBuilder.build());
 
         long supportedActions = PlaybackStateCompat.ACTION_PLAY
                 | PlaybackStateCompat.ACTION_PAUSE

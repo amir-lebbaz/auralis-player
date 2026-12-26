@@ -30,13 +30,25 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
     let idlePhase = 0;
     let disposed = false;
 
+    let cachedWidth = 0;
+    let cachedHeight = 0;
+    let cachedGrad: CanvasGradient | null = null;
+    let freqBuffer: Uint8Array<ArrayBuffer> | null = null;
+
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
+      cachedWidth = rect.width;
+      cachedHeight = rect.height;
       canvas.width = Math.round(rect.width * dpr);
       canvas.height = Math.round(rect.height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const grad = ctx.createLinearGradient(0, cachedHeight, 0, 0);
+      grad.addColorStop(0, `${accentHex}55`);
+      grad.addColorStop(0.55, `${accentHex}cc`);
+      grad.addColorStop(1, '#ffffff');
+      cachedGrad = grad;
     };
 
     resize();
@@ -56,9 +68,8 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
         return;
       }
 
-      const rect = canvas.getBoundingClientRect();
-      const width = rect.width;
-      const height = rect.height;
+      const width = cachedWidth;
+      const height = cachedHeight;
       if (width > 0 && height > 0) {
         ctx.clearRect(0, 0, width, height);
 
@@ -67,28 +78,27 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = ({
         const gap = variant === 'mini' ? 2 : 3;
         const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
 
-        let freqData: Uint8Array<ArrayBuffer> | null = null;
+        let hasFreq = false;
         if (analyser && player.isPlaying) {
-          freqData = new Uint8Array(analyser.frequencyBinCount) as Uint8Array<ArrayBuffer>;
-          analyser.getByteFrequencyData(freqData);
+          if (!freqBuffer || freqBuffer.length !== analyser.frequencyBinCount) {
+            freqBuffer = new Uint8Array(analyser.frequencyBinCount) as Uint8Array<ArrayBuffer>;
+          }
+          analyser.getByteFrequencyData(freqBuffer);
+          hasFreq = true;
         }
 
-        const grad = ctx.createLinearGradient(0, height, 0, 0);
-        grad.addColorStop(0, `${accentHex}55`);
-        grad.addColorStop(0.55, `${accentHex}cc`);
-        grad.addColorStop(1, '#ffffff');
-        ctx.fillStyle = grad;
+        if (cachedGrad) ctx.fillStyle = cachedGrad;
 
         idlePhase += 0.035;
 
         for (let i = 0; i < barCount; i++) {
           let norm = 0.08;
-          if (freqData) {
+          if (hasFreq && freqBuffer) {
             const binIdx = Math.min(
-              freqData.length - 1,
-              Math.floor((i / barCount) * (freqData.length * 0.72))
+              freqBuffer.length - 1,
+              Math.floor((i / barCount) * (freqBuffer.length * 0.72))
             );
-            norm = Math.max(0.06, freqData[binIdx] / 255);
+            norm = Math.max(0.06, freqBuffer[binIdx] / 255);
           } else {
             norm = 0.08 + 0.05 * Math.sin(idlePhase + i * 0.45);
           }

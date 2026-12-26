@@ -778,16 +778,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     wasPlayingRef.current = player.isPlaying;
   }, [player.isPlaying, saveCurrentResumePosition]);
 
-  // Sync PlaybackBridge state on Android
+  // Sync PlaybackBridge state on Android — ONLY on track change, play/pause toggle, or large seek jump
   useEffect(() => {
     if (!isNativeAndroid()) return;
     const posBucket = Math.floor(player.currentTime);
     const last = lastSyncedBridgeRef.current;
     const trackChanged = last.trackId !== player.currentTrackId;
     const playChanged = last.isPlaying !== player.isPlaying;
-    const posJumped = Math.abs(posBucket - last.posBucket) >= 3;
+    const seeked = Math.abs(posBucket - last.posBucket) >= 8;
 
-    if (!trackChanged && !playChanged && !posJumped) return;
+    if (!trackChanged && !playChanged && !seeked) return;
     lastSyncedBridgeRef.current = {
       trackId: player.currentTrackId,
       isPlaying: player.isPlaying,

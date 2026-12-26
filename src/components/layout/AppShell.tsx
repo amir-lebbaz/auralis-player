@@ -84,7 +84,14 @@ export const AppShell: React.FC = () => {
     updateMediaSessionMetadata(currentTrack, coverUrl);
   }, [currentTrack, coverUrls]);
 
+  const lastMediaPosRef = useRef(0);
   useEffect(() => {
+    const nowPos = player.currentTime;
+    const jumped = Math.abs(nowPos - lastMediaPosRef.current) >= 4;
+    if (!jumped && player.isPlaying && lastMediaPosRef.current > 0) {
+      return;
+    }
+    lastMediaPosRef.current = nowPos;
     updateMediaSessionState(
       player.isPlaying,
       player.currentTime,

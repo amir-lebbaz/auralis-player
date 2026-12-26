@@ -265,7 +265,7 @@ export class AudioEngine {
         return;
       }
       this.checkABLoop();
-      if (now - this.lastEmitTime >= 65) {
+      if (now - this.lastEmitTime >= 250) {
         this.lastEmitTime = now;
         this.patchState({ currentTime: this.activeDeck.el.currentTime });
       }
