@@ -12,8 +12,6 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -68,12 +66,9 @@ public class MediaPlaybackService extends Service {
 
     private MediaSessionCompat mediaSession;
     private NotificationManager notificationManager;
-    private AudioManager audioManager;
-    private AudioFocusRequest audioFocusRequest;
     private PowerManager.WakeLock wakeLock;
     private AudioDeviceReceiver audioDeviceReceiver;
     private boolean receiverRegistered = false;
-    private boolean hasAudioFocus = false;
     private boolean isInForeground = false;
 
     private String currentTitle = "NavSound Studio";
@@ -89,23 +84,12 @@ public class MediaPlaybackService extends Service {
         return sRunning;
     }
 
-    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
-        if (focusChange == AudioManager.AUDIOFOCUS_LOSS
-                || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            releaseWakeLock();
-            if (isPlaying) {
-                NativePlaybackPlugin.emitMediaAction("pause", null);
-            }
-        }
-    };
-
     @Override
     public void onCreate() {
         super.onCreate();
         sRunning = true;
 
         notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (powerManager != null) {
@@ -180,7 +164,6 @@ public class MediaPlaybackService extends Service {
     public void onDestroy() {
         sRunning = false;
         releaseWakeLock();
-        abandonAudioFocus();
         unregisterAudioDeviceReceiver();
 
         if (mediaSession != null) {
@@ -225,11 +208,9 @@ public class MediaPlaybackService extends Service {
         isPlaying = nextPlaying;
 
         if (isPlaying && !wasPlaying) {
-            requestAudioFocus();
             acquireWakeLock();
         } else if (!isPlaying && wasPlaying) {
             releaseWakeLock();
-            abandonAudioFocus();
         }
 
         updateMediaSession();
@@ -253,7 +234,6 @@ public class MediaPlaybackService extends Service {
     private void handleStop() {
         isPlaying = false;
         releaseWakeLock();
-        abandonAudioFocus();
         AuralisWidgetProvider.updateAll(this, currentTitle, currentArtist, currentCoverPath, false);
         if (isInForeground) {
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -487,32 +467,6 @@ public class MediaPlaybackService extends Service {
                 cachedCoverBitmap = null;
             }
         }
-    }
-
-    private void requestAudioFocus() {
-        if (audioManager == null || hasAudioFocus) {
-            return;
-        }
-        AudioAttributes attributes = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build();
-
-        audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attributes)
-                .setAcceptsDelayedFocusGain(false)
-                .setOnAudioFocusChangeListener(focusChangeListener)
-                .build();
-
-        int result = audioManager.requestAudioFocus(audioFocusRequest);
-        hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
-    }
-
-    private void abandonAudioFocus() {
-        if (audioManager != null && audioFocusRequest != null) {
-            audioManager.abandonAudioFocusRequest(audioFocusRequest);
-        }
-        hasAudioFocus = false;
     }
 
     private void acquireWakeLock() {
