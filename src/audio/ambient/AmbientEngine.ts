@@ -23,21 +23,23 @@ type LayerKey =
 
 /**
  * 100% offline procedural Ambient Soundscape Mixer (10 layers).
- * Routed directly into AudioEngine's MasterGain (bypassing DSPInsertBus)
- * so ambient textures stay natural even with 8D/Vocal Reducer/Pitch Shift ON.
+ *
+ * PERFORMANCE (Android WebView):
+ * Every buffer, AudioBufferSourceNode, filter, and LFO is allocated LAZILY
+ * only when the user raises that specific layer above 0 — ZERO startup freeze
+ * and ZERO idle CPU overhead when Ambient Mixer is unused.
  */
 export class AmbientEngine {
   private ctx: AudioContext | null = null;
   private busGain: GainNode | null = null;
   private layerGains: Partial<Record<LayerKey, GainNode>> = {};
+  private buffers: Partial<Record<'pink' | 'brown' | 'fire' | 'cafe' | 'train' | 'library' | 'night', AudioBuffer>> = {};
   private sources: AudioBufferSourceNode[] = [];
   private lfos: OscillatorNode[] = [];
-  private initialized = false;
   private lastSettings: AmbientSettings | null = null;
 
   attach(ctx: AudioContext, destination: AudioNode): void {
-    if (this.initialized) return;
-    this.initialized = true;
+    if (this.busGain) return;
     this.ctx = ctx;
 
     const busGain = ctx.createGain();
@@ -45,17 +47,59 @@ export class AmbientEngine {
     busGain.connect(destination);
     this.busGain = busGain;
 
-    const pinkBuf = createPinkNoiseBuffer(ctx, 4);
-    const brownBuf = createBrownNoiseBuffer(ctx, 4);
-    const fireBuf = createFireplaceBuffer(ctx, 5);
-    const cafeBuf = createCafeBuffer(ctx, 6);
-    const trainBuf = createTrainBuffer(ctx, 6);
-    const libraryBuf = createLibraryBuffer(ctx, 6);
-    const nightBuf = createNightBuffer(ctx, 6);
+    if (this.lastSettings) {
+      this.applySettings(this.lastSettings);
+    }
+  }
 
-    const spawnLoop = (buffer: AudioBuffer): AudioBufferSourceNode => {
+  private getOrCreateBuffer(
+    kind: 'pink' | 'brown' | 'fire' | 'cafe' | 'train' | 'library' | 'night'
+  ): AudioBuffer {
+    const existing = this.buffers[kind];
+    if (existing) return existing;
+    const ctx = this.ctx!;
+    let buf: AudioBuffer;
+    switch (kind) {
+      case 'pink':
+        buf = createPinkNoiseBuffer(ctx, 4);
+        break;
+      case 'brown':
+        buf = createBrownNoiseBuffer(ctx, 4);
+        break;
+      case 'fire':
+        buf = createFireplaceBuffer(ctx, 4);
+        break;
+      case 'cafe':
+        buf = createCafeBuffer(ctx, 4);
+        break;
+      case 'train':
+        buf = createTrainBuffer(ctx, 4);
+        break;
+      case 'library':
+        buf = createLibraryBuffer(ctx, 4);
+        break;
+      case 'night':
+        buf = createNightBuffer(ctx, 4);
+        break;
+    }
+    this.buffers[kind] = buf;
+    return buf;
+  }
+
+  private ensureLayer(key: LayerKey): GainNode | null {
+    if (!this.ctx || !this.busGain) return null;
+    const existing = this.layerGains[key];
+    if (existing) return existing;
+
+    const ctx = this.ctx;
+    const busGain = this.busGain;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    gain.connect(busGain);
+
+    const spawnLoop = (buf: AudioBuffer): AudioBufferSourceNode => {
       const src = ctx.createBufferSource();
-      src.buffer = buffer;
+      src.buffer = buf;
       src.loop = true;
       src.start();
       this.sources.push(src);
@@ -71,132 +115,98 @@ export class AmbientEngine {
       return osc;
     };
 
-    // 1. Rain: bandpass filtered pink noise for crisp droplet bed
-    const rainSrc = spawnLoop(pinkBuf);
-    const rainBP = ctx.createBiquadFilter();
-    rainBP.type = 'bandpass';
-    rainBP.frequency.value = 1650;
-    rainBP.Q.value = 0.55;
-    const rainGain = ctx.createGain();
-    rainGain.gain.value = 0;
-    rainSrc.connect(rainBP).connect(rainGain).connect(busGain);
-    this.layerGains.rain = rainGain;
-
-    // 2. Brown Noise: warm deep rumble
-    const brownSrc = spawnLoop(brownBuf);
-    const brownLP = ctx.createBiquadFilter();
-    brownLP.type = 'lowpass';
-    brownLP.frequency.value = 540;
-    const brownGain = ctx.createGain();
-    brownGain.gain.value = 0;
-    brownSrc.connect(brownLP).connect(brownGain).connect(busGain);
-    this.layerGains.brownNoise = brownGain;
-
-    // 3. Pink Noise: balanced studio mask
-    const pinkSrc = spawnLoop(pinkBuf);
-    const pinkGain = ctx.createGain();
-    pinkGain.gain.value = 0;
-    pinkSrc.connect(pinkGain).connect(busGain);
-    this.layerGains.pinkNoise = pinkGain;
-
-    // 4. Fireplace Crackle: hearth warmth + pops
-    const fireSrc = spawnLoop(fireBuf);
-    const fireFilter = ctx.createBiquadFilter();
-    fireFilter.type = 'highpass';
-    fireFilter.frequency.value = 140;
-    const fireGain = ctx.createGain();
-    fireGain.gain.value = 0;
-    fireSrc.connect(fireFilter).connect(fireGain).connect(busGain);
-    this.layerGains.fireplace = fireGain;
-
-    // 5. Soft Wind: slow LFO sweeping resonant bandpass over pink noise
-    const windSrc = spawnLoop(pinkBuf);
-    const windBP = ctx.createBiquadFilter();
-    windBP.type = 'bandpass';
-    windBP.frequency.value = 420;
-    windBP.Q.value = 1.4;
-    const windLfo = spawnLfo(0.11);
-    const windLfoDepth = ctx.createGain();
-    windLfoDepth.gain.value = 210;
-    windLfo.connect(windLfoDepth).connect(windBP.frequency);
-
-    const windGain = ctx.createGain();
-    windGain.gain.value = 0;
-    windSrc.connect(windBP).connect(windGain).connect(busGain);
-    this.layerGains.wind = windGain;
-
-    // 6. Cafe: warm low murmur + soft ceramic cup/dish chimes
-    const cafeSrc = spawnLoop(cafeBuf);
-    const cafeFilter = ctx.createBiquadFilter();
-    cafeFilter.type = 'lowpass';
-    cafeFilter.frequency.value = 4200;
-    const cafeGain = ctx.createGain();
-    cafeGain.gain.value = 0;
-    cafeSrc.connect(cafeFilter).connect(cafeGain).connect(busGain);
-    this.layerGains.cafe = cafeGain;
-
-    // 7. Ocean: slow rolling pink-noise waves modulated by dual LFOs (0.07 Hz + 0.11 Hz)
-    const oceanSrc = spawnLoop(pinkBuf);
-    const oceanLP = ctx.createBiquadFilter();
-    oceanLP.type = 'lowpass';
-    oceanLP.frequency.value = 680;
-    oceanLP.Q.value = 0.6;
-
-    const oceanWaveGain = ctx.createGain();
-    oceanWaveGain.gain.value = 0.55;
-
-    const oceanLfoA = spawnLfo(0.07);
-    const oceanLfoADepth = ctx.createGain();
-    oceanLfoADepth.gain.value = 0.32;
-    oceanLfoA.connect(oceanLfoADepth).connect(oceanWaveGain.gain);
-
-    const oceanLfoB = spawnLfo(0.11);
-    const oceanLfoBDepth = ctx.createGain();
-    oceanLfoBDepth.gain.value = 0.18;
-    oceanLfoB.connect(oceanLfoBDepth).connect(oceanWaveGain.gain);
-
-    const oceanFilterDepth = ctx.createGain();
-    oceanFilterDepth.gain.value = 340;
-    oceanLfoA.connect(oceanFilterDepth).connect(oceanLP.frequency);
-
-    const oceanGain = ctx.createGain();
-    oceanGain.gain.value = 0;
-    oceanSrc.connect(oceanLP).connect(oceanWaveGain).connect(oceanGain).connect(busGain);
-    this.layerGains.ocean = oceanGain;
-
-    // 8. Train: deep rhythmic rail clack pulses over warm low-pass rumble
-    const trainSrc = spawnLoop(trainBuf);
-    const trainLP = ctx.createBiquadFilter();
-    trainLP.type = 'lowpass';
-    trainLP.frequency.value = 820;
-    const trainGain = ctx.createGain();
-    trainGain.gain.value = 0;
-    trainSrc.connect(trainLP).connect(trainGain).connect(busGain);
-    this.layerGains.train = trainGain;
-
-    // 9. Library: ultra-soft hushed room tone + whisper-level paper rustle
-    const librarySrc = spawnLoop(libraryBuf);
-    const libraryLP = ctx.createBiquadFilter();
-    libraryLP.type = 'lowpass';
-    libraryLP.frequency.value = 3200;
-    const libraryGain = ctx.createGain();
-    libraryGain.gain.value = 0;
-    librarySrc.connect(libraryLP).connect(libraryGain).connect(busGain);
-    this.layerGains.library = libraryGain;
-
-    // 10. Night: gentle dark ambient cricket shimmer + soft evening breeze
-    const nightSrc = spawnLoop(nightBuf);
-    const nightLP = ctx.createBiquadFilter();
-    nightLP.type = 'lowpass';
-    nightLP.frequency.value = 5200;
-    const nightGain = ctx.createGain();
-    nightGain.gain.value = 0;
-    nightSrc.connect(nightLP).connect(nightGain).connect(busGain);
-    this.layerGains.night = nightGain;
-
-    if (this.lastSettings) {
-      this.applySettings(this.lastSettings);
+    switch (key) {
+      case 'rain': {
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 1650;
+        bp.Q.value = 0.55;
+        spawnLoop(this.getOrCreateBuffer('pink')).connect(bp).connect(gain);
+        break;
+      }
+      case 'brownNoise': {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 540;
+        spawnLoop(this.getOrCreateBuffer('brown')).connect(lp).connect(gain);
+        break;
+      }
+      case 'pinkNoise': {
+        spawnLoop(this.getOrCreateBuffer('pink')).connect(gain);
+        break;
+      }
+      case 'fireplace': {
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 140;
+        spawnLoop(this.getOrCreateBuffer('fire')).connect(hp).connect(gain);
+        break;
+      }
+      case 'wind': {
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 420;
+        bp.Q.value = 1.4;
+        const lfo = spawnLfo(0.11);
+        const depth = ctx.createGain();
+        depth.gain.value = 210;
+        lfo.connect(depth).connect(bp.frequency);
+        spawnLoop(this.getOrCreateBuffer('pink')).connect(bp).connect(gain);
+        break;
+      }
+      case 'cafe': {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 4200;
+        spawnLoop(this.getOrCreateBuffer('cafe')).connect(lp).connect(gain);
+        break;
+      }
+      case 'ocean': {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 680;
+        lp.Q.value = 0.6;
+        const waveGain = ctx.createGain();
+        waveGain.gain.value = 0.55;
+        const lfoA = spawnLfo(0.07);
+        const dA = ctx.createGain();
+        dA.gain.value = 0.32;
+        lfoA.connect(dA).connect(waveGain.gain);
+        const lfoB = spawnLfo(0.11);
+        const dB = ctx.createGain();
+        dB.gain.value = 0.18;
+        lfoB.connect(dB).connect(waveGain.gain);
+        const fDepth = ctx.createGain();
+        fDepth.gain.value = 340;
+        lfoA.connect(fDepth).connect(lp.frequency);
+        spawnLoop(this.getOrCreateBuffer('pink')).connect(lp).connect(waveGain).connect(gain);
+        break;
+      }
+      case 'train': {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 820;
+        spawnLoop(this.getOrCreateBuffer('train')).connect(lp).connect(gain);
+        break;
+      }
+      case 'library': {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 3200;
+        spawnLoop(this.getOrCreateBuffer('library')).connect(lp).connect(gain);
+        break;
+      }
+      case 'night': {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 5200;
+        spawnLoop(this.getOrCreateBuffer('night')).connect(lp).connect(gain);
+        break;
+      }
     }
+
+    this.layerGains[key] = gain;
+    return gain;
   }
 
   applySettings(settings: AmbientSettings): void {
@@ -220,9 +230,11 @@ export class AmbientEngine {
     };
 
     (Object.keys(map) as LayerKey[]).forEach((key) => {
-      const node = this.layerGains[key];
+      const level = Math.max(0, Math.min(1, map[key]));
+      // Only allocate layer nodes lazily if level > 0.01 (or update already-created layer)
+      const node = level > 0.01 ? this.ensureLayer(key) : this.layerGains[key];
       if (node) {
-        node.gain.setTargetAtTime(Math.max(0, Math.min(1, map[key])) * 0.9, now, 0.06);
+        node.gain.setTargetAtTime(level * 0.9, now, 0.06);
       }
     });
   }
@@ -266,10 +278,10 @@ export class AmbientEngine {
     } catch {
       // Safe no-op
     }
-    this.initialized = false;
     this.ctx = null;
     this.busGain = null;
     this.layerGains = {};
+    this.buffers = {};
   }
 }
 

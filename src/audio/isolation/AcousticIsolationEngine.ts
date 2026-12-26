@@ -53,34 +53,46 @@ export class AcousticIsolationEngine {
     for (const cb of this.listeners) cb(this.telemetry);
   }
 
-  attach(ctx: AudioContext, destination: AudioNode): void {
-    if (this.maskingGain) return;
-    this.ctx = ctx;
+  private destination: AudioNode | null = null;
 
-    const buffer = createBrownNoiseBuffer(ctx, 4);
-    const src = ctx.createBufferSource();
+  attach(ctx: AudioContext, destination: AudioNode): void {
+    this.ctx = ctx;
+    this.destination = destination;
+    if (this.settings.mode !== 'off') {
+      this.ensureMaskingBed();
+    }
+    this.applyCurrentMode();
+  }
+
+  private ensureMaskingBed(): void {
+    if (this.maskingGain || !this.ctx || !this.destination) return;
+    const buffer = createBrownNoiseBuffer(this.ctx, 4);
+    const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.loop = true;
 
-    const lp = ctx.createBiquadFilter();
+    const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.value = 420;
     lp.Q.value = 0.6;
 
-    const gain = ctx.createGain();
+    const gain = this.ctx.createGain();
     gain.gain.value = 0;
 
-    src.connect(lp).connect(gain).connect(destination);
+    src.connect(lp).connect(gain).connect(this.destination);
     src.start();
 
     this.maskingSrc = src;
     this.maskingGain = gain;
-    this.applyCurrentMode();
   }
 
   async applySettings(next: IsolationSettings): Promise<void> {
     const prevMode = this.settings.mode;
     this.settings = next;
+
+    if (next.mode !== 'off') {
+      this.ensureMaskingBed();
+    }
 
     if (next.mode !== 'adaptive' && prevMode === 'adaptive') {
       this.stopMicMonitoring();

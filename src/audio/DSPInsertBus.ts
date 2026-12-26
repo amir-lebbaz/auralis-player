@@ -67,7 +67,8 @@ export class DSPInsertBus {
     return this.modules;
   }
 
-  private rebuildChain(): void {
+  /** Rewire the internal serial chain using only currently enabled modules. */
+  rebuildChain(): void {
     try {
       this.input.disconnect();
     } catch {
